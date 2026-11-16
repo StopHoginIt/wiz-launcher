@@ -1,0 +1,10 @@
+# Personal data never belongs in this repo
+vault.dat
+settings.json
+backup/
+*.ico
+*.lnk
+*.log
+*.dmp
+config.xml
+preferences.xml
