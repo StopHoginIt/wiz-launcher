@@ -19,6 +19,13 @@ It's written in plain PowerShell, so there's nothing to install, and it doesn't 
   never stretched, so the mouse stays lined up. The original files are backed up the first time, and
   **Settings → Undo** restores them.
 - **Save / Restore layout**: remembers where each labeled window was.
+- **Game update check**: before every launch it asks KingsIsle's patch server which game build is current
+  and compares it with `Bin\revision.dat`. If the game is behind, it opens the official Wizard101 launcher,
+  logs in there with the first account you're launching (filling the username and password boxes and
+  pressing Login), waits for the patch to finish, then closes it and carries on launching. If the official
+  launcher starts the game for that account when it's done, that window is kept and counted as launched.
+  Patching is always done by KingsIsle's own launcher; Wiz Launcher never downloads or changes game files
+  itself. Turn the check or the automatic login off, or run the check by hand, on the **Settings** tab.
 
 After a client has logged in, Wiz Launcher does nothing else to it.
 
@@ -29,7 +36,9 @@ After a client has logged in, Wiz Launcher does nothing else to it.
 3. Add accounts on the **Accounts** tab (you can paste from a password manager).
 4. Tick accounts on the **Launch** tab and click **Launch + log in**.
 
-After a game update, run the normal Wizard101 launcher once to patch. Quick Launch skips patching.
+Launching starts the game client directly, which skips KingsIsle's patcher, so Wiz Launcher checks for
+game updates first (see above). If an update is found while game windows are open, close them and launch
+again: the update can't install while the game is running.
 
 ## Where data is kept
 
