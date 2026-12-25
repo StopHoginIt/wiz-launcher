@@ -24,9 +24,10 @@ KingsIsle's Terms of Use apply to any third-party tool. Read them and use this a
 
 ## Install
 
-1. Get the zip: on GitHub open **Releases** and download the zip from the newest release, or use the zip you were sent.
+1. Get the zip: on this GitHub page click the green **Code** button → **Download ZIP** (always the newest version), or use the zip you were sent.
 2. Before extracting, right-click the zip → **Properties** → tick **Unblock** → **OK**. This stops Windows warning about every file.
 3. Right-click the zip → **Extract All...** to a folder you'll keep, for example `Documents\Wiz Launcher`. Don't run it from inside the zip.
+   Updating from an older version? Copy the new `WizLauncher.ps1` and `Wiz Launcher.bat` over the old ones. Your accounts and settings are stored separately and stay as they are.
 4. Double-click **Wiz Launcher.bat**. You don't need to change any PowerShell settings.
 5. Choose a master password (at least 8 characters). **Write it down somewhere safe: it can't be recovered.** Say yes to the desktop shortcut if you want one.
 
