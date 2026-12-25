@@ -163,9 +163,20 @@ Security problems (for example something that could expose saved logins, or the 
 | `legacy/` | The older command-line scripts. Not maintained and they skip the update check - use Wiz Launcher instead. See [legacy/README.md](legacy/README.md). |
 | `CHANGELOG.md` | What changed in each version (the version is shown in the window title). Each version's notes are what the app shows as "What's new". |
 | `tests/check.ps1` | Release checks run on Windows PowerShell 5.1 for every change (not needed to use Wiz Launcher) |
+| `LICENSE` | The MIT license |
 
 To see the window without touching your real accounts, open a command prompt in the Wiz Launcher folder and run `"Wiz Launcher.bat" -Preview`: it shows made-up accounts, saves nothing, and can't launch the game or install updates.
 
+## Contributing
+
+Wiz Launcher is open source. Bug reports and pull requests are welcome (see [Reporting a problem](#reporting-a-problem)). Before opening a pull request:
+- Keep it one self-contained `WizLauncher.ps1` that runs on Windows PowerShell 5.1 with nothing to install, and keep the file plain ASCII.
+- Nothing that could look like cheating: no reading or changing game memory, no injecting, no automating gameplay. Only the login keystrokes and moving windows.
+- Never put usernames, passwords or email addresses in code, issues or commits.
+- If you change the C# block, keep it C# 5 and raise `$WizApiVersion` and `WizWin.ApiVersion` together.
+- `tests/check.ps1` must pass. GitHub runs it on Windows PowerShell 5.1 for every pull request.
+- Releasing (maintainer): raise `$AppVersion` and add a section at the top of `CHANGELOG.md`. Everything merged into `main` with a higher version is offered to every user by the built-in updater.
+
 ## License
 
-No license has been chosen yet, so all rights are reserved by the author: you can use Wiz Launcher and read its code, but not redistribute modified copies.
+[MIT](LICENSE): free to use, change and share, including in your own projects, as long as the copyright and license notice stay with it. No warranty.
