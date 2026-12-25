@@ -2,6 +2,18 @@
 
 The version is shown in Wiz Launcher's window title.
 
+## 0.4.1 - 2026-12-25
+
+- Safer updates: a new version is installed only if it will start on your PC, and if it still doesn't start, Wiz Launcher goes back to your previous version by itself.
+- The update window shows what's new in a scrolling box, with three choices: Update now, Not now (ask next time) or Skip this version.
+- Updates no longer freeze the window on a slow or blocked network, and the messages say clearly what went wrong.
+- Windows that don't fit their tiles (for example 3 or 4 accounts on a 1920x1080 screen) now stay on the screen instead of running off the bottom.
+- Auto layout now suits the screen's shape: rows on a tall screen, more columns on an ultrawide. New layouts: 3x1, 1x3 and 4x2.
+- Keep windows together now uses the windows' real size, so they no longer overlap or leave gaps when a game runs at a different size.
+- Accounts you close so a Wizard101 update can install are launched again afterwards.
+- Long tooltips wrap, the "Checking..." button no longer looks like an error, and the window always fits on the screen.
+- Changing the master password lets you try again if you mistype the current one, and the backup copy of your logins now uses the new password too.
+
 ## 0.4.0 - 2026-12-25
 
 - **Wiz Launcher updates itself.** When it opens it checks GitHub for a newer version, shows what's new and asks before updating. It checks the download arrived complete, keeps your previous version in `%APPDATA%\WizLauncher\update\previous`, and restarts by itself. Accounts and settings are kept. There's also a **Check for Wiz Launcher update** button, and a setting to turn the check off. Saying No skips that version until a newer one comes out.

@@ -3,7 +3,7 @@
 
 ; Wizard101 paste helper
 ; - Ctrl+V inside Wizard101 types out whatever is on your clipboard
-;   (so you can copy your username/password from Proton Pass and "paste" it).
+;   (so you can copy your username/password from your password manager and "paste" it).
 ; - Ctrl+Alt+W starts Wizard101 straight at the login screen (skips the patcher).
 ; Stores no usernames or passwords, and never reads or changes game files or memory.
 
