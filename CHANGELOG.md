@@ -2,6 +2,12 @@
 
 The version is shown in Wiz Launcher's window title.
 
+## 0.4.0 - 2026-12-25
+
+- **Wiz Launcher updates itself.** When it opens it checks GitHub for a newer version, shows what's new and asks before updating. It checks the download arrived complete, keeps your previous version in `%APPDATA%\WizLauncher\update\previous`, and restarts by itself. Accounts and settings are kept. There's also a **Check for Wiz Launcher update** button, and a setting to turn the check off. Saying No skips that version until a newer one comes out.
+- **Keep windows together** (new, on by default): the game windows sit edge to edge and the spare space goes to the screen edges, instead of gaps between the windows. Wizard101 only runs at fixed resolutions, so windows are usually a little smaller than their tile (for example 1366x768 in a 1440x810 tile on a 2880x1620 laptop).
+- Settings tab: game and Wiz Launcher updates are now together in one "Updates" box.
+
 ## 0.3.0 - 2026-12-25
 
 A clean-up after a ten-part review of the whole app.

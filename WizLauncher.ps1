@@ -8,6 +8,7 @@
     from your master password).
   - Tiles the windows in a grid, sets each game's own resolution to fit its tile
     (windows are never stretched), optional borderless windows, save/restore layout.
+  - Keeps itself up to date: checks GitHub for a newer Wiz Launcher when it opens.
   - Checks for Wizard101 updates before launching. If one is out, it opens
     KingsIsle's own launcher, logs in there, waits for the patch, then carries on.
 
@@ -18,9 +19,12 @@
   Your data (vault, settings, backups, log) lives in %APPDATA%\WizLauncher.
   Requires Windows 10/11 (Windows PowerShell 5.1 is built in).
 #>
-param([switch]$Preview)   # -Preview: show the window with made-up accounts (no vault, nothing saved)
+param(
+    [switch]$Preview,     # show the window with made-up accounts (no vault, nothing saved)
+    [switch]$Restarted    # started by Wiz Launcher itself after an update: wait for the old copy to close
+)
 
-$AppVersion = '0.3.0'
+$AppVersion = '0.4.0'
 $ErrorActionPreference = 'Stop'
 $ScriptPath = $PSCommandPath
 trap {
@@ -33,6 +37,8 @@ Set-StrictMode -Off
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Security
+# GitHub needs TLS 1.2; older .NET Framework versions don't offer it by default.
+try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 
 # Always run as 64-bit Windows PowerShell 5.1 in a hidden classic console: PowerShell 7 can't
 # compile the helpers below, 32-bit PowerShell can't send the login keys, and a Windows Terminal
@@ -48,7 +54,7 @@ if (-not $env:WIZ_REHOSTED -and [Environment]::OSVersion.Platform -eq 'Win32NT' 
     $env:WIZ_REHOSTED = '1'
     Remove-Item Env:WT_SESSION -ErrorAction SilentlyContinue
     try {
-        Start-Process -FilePath "$sys\conhost.exe" -WindowStyle Hidden -ArgumentList ('"{0}" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "{1}"{2}' -f $ps64, $PSCommandPath, $(if ($Preview) { ' -Preview' } else { '' }))
+        Start-Process -FilePath "$sys\conhost.exe" -WindowStyle Hidden -ArgumentList ('"{0}" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "{1}"{2}{3}' -f $ps64, $PSCommandPath, $(if ($Preview) { ' -Preview' } else { '' }), $(if ($Restarted) { ' -Restarted' } else { '' }))
     } finally {
         # the new process has its own copy; leave the calling shell as it was
         Remove-Item Env:WIZ_REHOSTED -ErrorAction SilentlyContinue
@@ -609,6 +615,13 @@ $GameSettingFiles   = @('config.xml', 'preferences.xml')
 $Layouts            = @('Auto', '2x1', '1x2', '2x2', '3x2', '2x3', '3x3', '4x3', '4x4')
 $FallbackResolutions = @('800x600','1024x768','1152x864','1280x720','1280x800','1280x960','1280x1024','1366x768','1440x900','1600x900','1600x1200','1680x1050','1920x1080','2560x1440')
 $RememberEntropy    = [Text.Encoding]::UTF8.GetBytes('WizLauncher-remember-v1')
+# Where new versions of Wiz Launcher come from: the main branch on GitHub. A new version is
+# published by raising $AppVersion (and adding a CHANGELOG.md section) and pushing to main.
+# WIZ_UPDATE_URL can point somewhere else for testing (http(s):// or file:///.../).
+$AppUpdateUrl       = if ($env:WIZ_UPDATE_URL) { $env:WIZ_UPDATE_URL } else { 'https://raw.githubusercontent.com/StopHoginIt/wiz-launcher/main/' }
+$AppUpdatePage      = 'https://github.com/StopHoginIt/wiz-launcher'
+$AppUpdateFiles     = @('WizLauncher.ps1', 'Wiz Launcher.bat')
+$AppUpdateTimeoutMs = 20000
 
 # ============================================================ files (written safely)
 # Writes to a temp file first and swaps it in, keeping the previous copy as .bak,
@@ -689,6 +702,7 @@ $script:Defaults = [ordered]@{
     Monitor            = ''        # device name, '' = main monitor
     Borderless         = $true
     CoverTaskbar       = $true
+    PackWindows        = $true     # windows edge to edge, spare space at the screen edges
     AutoResolution     = $true
     ArrangeAfterLaunch = $true
     LoginWaitSeconds   = 6
@@ -701,6 +715,9 @@ $script:Defaults = [ordered]@{
     OfficialAutoLogin  = $true
     LaunchOnStart      = $false
     WindowPos          = ''        # "x,y" of the Wiz Launcher window, '' = centered
+    CheckAppUpdates    = $true     # look for a newer Wiz Launcher when it opens
+    SkippedAppVersion  = ''        # "No" to an update: don't ask again until a newer one
+    JustUpdatedFrom    = ''        # set right before an update restart, shown once afterwards
 }
 $script:S = [ordered]@{}
 foreach ($k in $script:Defaults.Keys) { $script:S[$k] = $script:Defaults[$k] }
@@ -1247,6 +1264,10 @@ function Get-GridCount([int]$extra = 0) {
     return [math]::Max($script:Accounts.Count, $open + $extra)
 }
 
+# The grid tiles. X/Y/W/H is the whole tile (used to choose the game resolution); PX/PY/PW/PH is
+# where the window goes. The game only runs at fixed resolutions, so a window is usually a bit
+# smaller than its tile. With "keep windows together" the windows sit edge to edge and all the
+# spare space goes to the screen edges; otherwise each window is centered in its own tile.
 function Get-Cells([int]$count = -1) {
     if ($count -lt 0) { $count = Get-GridCount }
     $scr = Get-TargetScreen
@@ -1255,10 +1276,24 @@ function Get-Cells([int]$count = -1) {
     $cols = $cr[0]; $rows = $cr[1]
     $w = [int][math]::Floor($area.Width / $cols)
     $h = [int][math]::Floor($area.Height / $rows)
+    $slotW = $w; $slotH = $h; $ox = $area.X; $oy = $area.Y
+    if ($script:S.PackWindows) {
+        $res = Get-BestResolution $w $h
+        if ($res.Fits) {
+            $slotW = $res.W; $slotH = $res.H
+            if (-not $script:S.Borderless) { $slotW += (Px 16); $slotH += (Px 39) }
+            $slotW = [math]::Min($slotW, $w); $slotH = [math]::Min($slotH, $h)
+            $ox = $area.X + [int](($area.Width - $cols * $slotW) / 2)
+            $oy = $area.Y + [int](($area.Height - $rows * $slotH) / 2)
+        }
+    }
     $cells = @()
     for ($r = 0; $r -lt $rows; $r++) {
         for ($c = 0; $c -lt $cols; $c++) {
-            $cells += [pscustomobject]@{ X = $area.X + $c * $w; Y = $area.Y + $r * $h; W = $w; H = $h }
+            $cells += [pscustomobject]@{
+                X = $area.X + $c * $w; Y = $area.Y + $r * $h; W = $w; H = $h
+                PX = $ox + $c * $slotW; PY = $oy + $r * $slotH; PW = $slotW; PH = $slotH
+            }
         }
     }
     return $cells
@@ -1310,7 +1345,7 @@ function Invoke-Arrange([int]$count = -1) {
     $m = Get-WindowSlots $count
     foreach ($p in $m.Pairs) {
         $c = $p.Cell
-        [WizWin]::Place($p.Handle, $c.X, $c.Y, $c.W, $c.H, [bool]$script:S.Borderless)
+        [WizWin]::Place($p.Handle, $c.PX, $c.PY, $c.PW, $c.PH, [bool]$script:S.Borderless)
     }
     if ($m.Pairs.Count -gt $m.Cells.Count) { Write-Log "There are $($m.Pairs.Count) game windows but only $($m.Cells.Count) tiles, so some share a tile. Pick a bigger grid on the Windows tab." }
     return $m.Pairs.Count
@@ -1560,7 +1595,7 @@ function Confirm-GameUpToDate($acct) {
     Write-Log 'Checking for Wizard101 updates...'
     $st = Get-GameUpdateStatus
     Update-HeaderStatus $st
-    if ($st.Error) { Write-Log "Could not check for game updates: $($st.Error). Launching anyway."; return $true }
+    if ($st.Error) { Write-Log "Could not check for game updates: $($st.Error.TrimEnd('?','.')). Launching anyway."; return $true }
     if ($st.Unknown) { Write-Log "Couldn't tell which Wizard101 version is installed. Launching anyway."; return $true }
     if ($st.UpToDate) { return $true }
     $from = if ($st.Installed) { $st.Installed } else { 'unknown' }
@@ -1655,8 +1690,8 @@ function Start-WizInstance($acct, $cell) {
 
     if ($script:S.AutoResolution) {
         $res = Get-BestResolution $cell.W $cell.H
-        $wx = $cell.X + [math]::Max(0, [int](($cell.W - $res.W) / 2))
-        $wy = $cell.Y + [math]::Max(0, [int](($cell.H - $res.H) / 2))
+        $wx = $cell.PX + [math]::Max(0, [int](($cell.PW - $res.W) / 2))
+        $wy = $cell.PY + [math]::Max(0, [int](($cell.PH - $res.H) / 2))
         try {
             $missing = @(Set-GameVideo $res.W $res.H $wx $wy)
             if ($missing.Count -gt 0) { Write-Log "$name - game resolution set to $($res.W)x$($res.H) (config.xml has no $($missing -join '/') setting yet)" }
@@ -1699,7 +1734,7 @@ function Start-WizInstance($acct, $cell) {
         Write-Log "$name - login sent."
     }
     if ($script:S.ArrangeAfterLaunch -and [WizWin]::IsWindow($hwnd)) {
-        [WizWin]::Place($hwnd, $cell.X, $cell.Y, $cell.W, $cell.H, [bool]$script:S.Borderless)
+        [WizWin]::Place($hwnd, $cell.PX, $cell.PY, $cell.PW, $cell.PH, [bool]$script:S.Borderless)
     }
 }
 
@@ -1768,6 +1803,162 @@ function Invoke-Launch([object[]]$accounts, [bool]$quick) {
         }
         [WizWin]::Flash($script:MainForm.Handle)
     }
+}
+
+# ============================================================ Wiz Launcher updates
+# Downloads a text file from the update source. Runs in the background (the window keeps
+# responding), stops with Stop, and gives up after $AppUpdateTimeoutMs.
+function Get-UpdateText([string]$name) {
+    $base = New-Object System.Uri($AppUpdateUrl)
+    $uri = New-Object System.Uri($base, [Uri]::EscapeDataString($name))
+    if ($uri.Scheme -like 'http*') { $uri = New-Object System.Uri(($uri.AbsoluteUri + '?nocache=' + [DateTime]::UtcNow.Ticks)) }
+    $wc = New-Object System.Net.WebClient
+    $wc.Encoding = [Text.Encoding]::UTF8
+    $wc.Headers['User-Agent'] = "WizLauncher/$AppVersion"
+    $task = $null
+    try {
+        $task = $wc.DownloadStringTaskAsync($uri)
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        while (-not $task.IsCompleted) {
+            if ($sw.ElapsedMilliseconds -gt $AppUpdateTimeoutMs) { throw 'GitHub did not answer in time.' }
+            Wait-UI 50
+        }
+        if ($task.IsFaulted) { throw $task.Exception }
+        return $task.Result
+    } finally {
+        if ($task -and -not $task.IsCompleted) { try { $wc.CancelAsync() } catch { } }
+        $wc.Dispose()
+    }
+}
+
+function Get-FriendlyWebError($ex) {
+    while ($ex.InnerException) { $ex = $ex.InnerException }
+    if ($ex -is [System.Net.WebException] -and $ex.Response -and [int]$ex.Response.StatusCode -eq 404) {
+        return "the update wasn't found on GitHub (the repository may still be private)"
+    }
+    if ($ex -is [System.Net.WebException] -or $ex.Message -match 'did not answer|resolve|connect|timed out') { return "couldn't reach GitHub - are you online?" }
+    return $ex.Message
+}
+
+function Get-ScriptVersion([string]$text) {
+    if ($text -match "(?m)^\`$AppVersion\s*=\s*'(\d+(\.\d+){1,3})'") { return $Matches[1] }
+    return $null
+}
+
+# The "What's new" part of CHANGELOG.md for one version (plain text, shortened).
+function Get-ChangelogSection([string]$changelog, [string]$version) {
+    $lines = $changelog -split "`r?`n"
+    $out = New-Object System.Collections.ArrayList
+    $in = $false
+    foreach ($l in $lines) {
+        if ($l -match '^## ') { if ($in) { break }; $in = ($l -match ('^## ' + [regex]::Escape($version) + '\b')); continue }
+        if ($in -and $l.Trim()) { [void]$out.Add(($l -replace '\*\*', '' -replace '`', '')) }
+    }
+    $text = ($out -join "`n").Trim()
+    if ($text.Length -gt 1200) { $text = $text.Substring(0, 1200).TrimEnd() + "`n..." }
+    return $text
+}
+
+# Returns @{ Version; Newer; Script; Notes; Error }
+function Find-AppUpdate {
+    try {
+        $text = Get-UpdateText 'WizLauncher.ps1'
+        $v = Get-ScriptVersion $text
+        if (-not $v) { throw "the file on GitHub doesn't look like Wiz Launcher" }
+        $newer = ([version]$v) -gt ([version]$AppVersion)
+        $notes = ''
+        if ($newer) { try { $notes = Get-ChangelogSection (Get-UpdateText 'CHANGELOG.md') $v } catch [System.OperationCanceledException] { throw } catch { } }
+        return @{ Version = $v; Newer = $newer; Script = $text; Notes = $notes; Error = $null }
+    } catch [System.OperationCanceledException] { throw }
+    catch { return @{ Version = $null; Newer = $false; Script = $null; Notes = ''; Error = (Get-FriendlyWebError $_.Exception) } }
+}
+
+# A downloaded script is only used if it arrived whole: right version, plain ASCII, parses
+# without errors and has the main parts of the app.
+function Test-UpdateScript([string]$text, [string]$version) {
+    if (-not $text -or $text.Length -lt 20000) { return $false }
+    if ((Get-ScriptVersion $text) -ne $version) { return $false }
+    if ($text -match '[^\x00-\x7F]') { return $false }
+    if ($text -notmatch 'function New-MainForm' -or $text -notmatch "Add-Type -TypeDefinition @'") { return $false }
+    $errors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$null, [ref]$errors)
+    return ($errors.Count -eq 0)
+}
+
+# Replaces a file in Wiz Launcher's folder by writing a temp file next to it and swapping it in.
+function Set-AppFile([string]$path, [string]$text) {
+    $text = ($text -replace "`r`n", "`n") -replace "`n", "`r`n"      # Windows line endings
+    $tmp = "$path.new"
+    [IO.File]::WriteAllText($tmp, $text, (New-Object System.Text.UTF8Encoding($false)))
+    if ([IO.File]::Exists($path)) {
+        try { [IO.File]::Replace($tmp, $path, $null) } catch { [IO.File]::Copy($tmp, $path, $true); [IO.File]::Delete($tmp) }
+    } else { [IO.File]::Move($tmp, $path) }
+}
+
+# Downloads, checks and installs the new version, keeping the current one in
+# %APPDATA%\WizLauncher\update\previous. Accounts and settings aren't touched.
+function Install-AppUpdate($u) {
+    $dir = Split-Path -Parent $ScriptPath
+    if (-not (Test-UpdateScript $u.Script $u.Version)) { throw 'The download looks incomplete, so nothing was changed. Try again later.' }
+    Write-Log 'Downloading the rest of the update...'
+    $bat = Get-UpdateText 'Wiz Launcher.bat'
+    if ($bat -notmatch 'WizLauncher\.ps1' -or $bat.Length -gt 20000) { throw 'The downloaded Wiz Launcher.bat looks wrong, so nothing was changed.' }
+    $prev = Join-Path $DataDir 'update\previous'
+    New-Item -ItemType Directory -Force -Path $prev | Out-Null
+    foreach ($n in $AppUpdateFiles) {
+        $f = Join-Path $dir $n
+        if ([IO.File]::Exists($f)) { [IO.File]::Copy($f, (Join-Path $prev $n), $true) }
+    }
+    [IO.File]::WriteAllText((Join-Path $prev 'version.txt'), $AppVersion)
+    try {
+        Set-AppFile $ScriptPath $u.Script
+        Set-AppFile (Join-Path $dir 'Wiz Launcher.bat') $bat
+    } catch [System.UnauthorizedAccessException] {
+        throw "Wiz Launcher isn't allowed to change files in its folder ($dir). Move the folder somewhere you own (for example Documents), or download the new version from $AppUpdatePage."
+    }
+}
+
+# Starts the new version and closes this one. The new copy waits for this one to exit.
+function Restart-WizLauncher {
+    $ps64 = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+    $cmd = '"{0}" -NoProfile -ExecutionPolicy Bypass -STA -WindowStyle Hidden -File "{1}" -Restarted{2}' -f $ps64, $ScriptPath, $(if ($Preview) { ' -Preview' } else { '' })
+    Start-Process -FilePath "$env:SystemRoot\System32\conhost.exe" -WindowStyle Hidden -ArgumentList $cmd | Out-Null
+    $script:CloseAfterBusy = $true
+}
+
+# The whole check-ask-install-restart flow. $quiet: at startup (respects "skip this version",
+# says nothing when up to date). Runs inside Invoke-Busy.
+function Invoke-AppUpdate([bool]$quiet) {
+    Write-Log 'Checking for a new version of Wiz Launcher...'
+    $u = Find-AppUpdate
+    if ($u.Error) {
+        $why = $u.Error.TrimEnd('.') + $(if ($u.Error -match '\?$') { '' } else { '.' })
+        Write-Log "Couldn't check for Wiz Launcher updates: $why"
+        if (-not $quiet) { Show-Info "Couldn't check for Wiz Launcher updates:`n`n$why" }
+        return
+    }
+    if (-not $u.Newer) {
+        Write-Log "Wiz Launcher is up to date ($AppVersion)."
+        if (-not $quiet) { Show-Info "Wiz Launcher is up to date (version $AppVersion)." }
+        return
+    }
+    Write-Log "Wiz Launcher $($u.Version) is available (you have $AppVersion)."
+    $script:AppUpdateState = "Wiz Launcher $($u.Version) available"
+    Update-HeaderStatus $null
+    if ($quiet -and $script:S.SkippedAppVersion -eq $u.Version) { return }
+    $notes = if ($u.Notes) { "`n`nWhat's new:`n$($u.Notes)" } else { '' }
+    $msg = "Wiz Launcher $($u.Version) is available (you have $AppVersion).$notes`n`nUpdate now? Your accounts and settings are kept, and Wiz Launcher restarts by itself."
+    if (-not (Confirm-YesNo $msg)) {
+        $script:S.SkippedAppVersion = $u.Version; Save-Settings
+        Write-Log 'Update skipped. You can update any time with Settings > Check for Wiz Launcher update.'
+        return
+    }
+    Install-AppUpdate $u
+    $script:S.JustUpdatedFrom = $AppVersion
+    $script:S.SkippedAppVersion = ''
+    Save-Settings
+    Write-Log "Updated to $($u.Version). Restarting Wiz Launcher..."
+    Restart-WizLauncher
 }
 
 # ============================================================ desktop shortcut
@@ -1995,7 +2186,7 @@ function New-MainForm {
     })
 
     # ---------------- Windows tab
-    $gGrid = Add-Group $tWin 'Grid' 14 8 564 196
+    $gGrid = Add-Group $tWin 'Grid' 14 8 564 220
     Add-Label $gGrid 'Layout:' 14 29 60 | Out-Null
     $cbLayout = Add-Combo $gGrid 76 26 110 $Layouts
     $cbLayout.SelectedItem = $script:S.Layout
@@ -2017,24 +2208,26 @@ function New-MainForm {
     $chkTask   = Add-Check $gGrid 'Use the whole screen, including the taskbar area' 14 86 $script:S.CoverTaskbar
     $chkRes    = Add-Check $gGrid 'Auto-resolution: set each game''s resolution to fit its tile' 14 110 $script:S.AutoResolution
     $chkArr    = Add-Check $gGrid 'Arrange windows automatically after launching' 14 134 $script:S.ArrangeAfterLaunch
-    $script:ChkBorder = $chkBorder; $script:ChkTask = $chkTask; $script:ChkRes = $chkRes; $script:ChkArr = $chkArr
+    $chkPack   = Add-Check $gGrid 'Keep windows together (spare space goes to the screen edges)' 14 158 $script:S.PackWindows
+    $script:ChkBorder = $chkBorder; $script:ChkTask = $chkTask; $script:ChkRes = $chkRes; $script:ChkArr = $chkArr; $script:ChkPack = $chkPack
+    Set-Tip $chkPack 'The game only runs at fixed resolutions, so windows are usually a little smaller than their tile. This puts them edge to edge instead of leaving gaps between them.'
     Set-Tip $cbLayout 'Auto makes a tile for every saved account. Pick a fixed grid (for example 2x1) if you usually launch fewer.'
     Set-Tip $chkRes 'Applies when a window is launched. Already-open windows are only moved, never stretched, so the mouse stays lined up.'
-    $info = Add-Note $gGrid '' 14 164 536
+    $info = Add-Note $gGrid '' 14 188 536
     $script:GridInfo = $info
 
-    $bArr2 = Add-Button $tWin 'Arrange windows' 14 214 180 30
-    $bSave = Add-Button $tWin 'Save layout' 206 214 180 30
-    $bRest = Add-Button $tWin 'Restore layout' 398 214 180 30
+    $bArr2 = Add-Button $tWin 'Arrange windows' 14 238 180 30
+    $bSave = Add-Button $tWin 'Save layout' 206 238 180 30
+    $bRest = Add-Button $tWin 'Restore layout' 398 238 180 30
     Set-Tip $bSave 'Remembers where each labeled game window is, if you prefer to place them yourself.'
-    Add-Label $tWin 'Open game windows' 14 258 200 | Out-Null
+    Add-Label $tWin 'Open game windows' 14 280 200 | Out-Null
     $lbWin = New-Object System.Windows.Forms.ListBox
     $lbWin.IntegralHeight = $false
-    $lbWin.Location = New-Object System.Drawing.Point((Px 14), (Px 280))
-    $lbWin.Size = New-Object System.Drawing.Size((Px 448), (Px 160))
+    $lbWin.Location = New-Object System.Drawing.Point((Px 14), (Px 302))
+    $lbWin.Size = New-Object System.Drawing.Size((Px 448), (Px 138))
     $tWin.Controls.Add($lbWin)
     $script:LbWin = $lbWin
-    $bRef = Add-Button $tWin 'Refresh' 474 280 104 30
+    $bRef = Add-Button $tWin 'Refresh' 474 302 104 30
 
     $applyWin = {
         $script:S.Layout = [string]$script:CbLayout.SelectedItem
@@ -2043,12 +2236,13 @@ function New-MainForm {
         $script:S.CoverTaskbar = $script:ChkTask.Checked
         $script:S.AutoResolution = $script:ChkRes.Checked
         $script:S.ArrangeAfterLaunch = $script:ChkArr.Checked
+        $script:S.PackWindows = $script:ChkPack.Checked
         Save-Settings
         Update-GridInfo
     }
     $cbLayout.Add_SelectedIndexChanged($applyWin)
     $cbMon.Add_SelectedIndexChanged($applyWin)
-    foreach ($c in @($chkBorder, $chkTask, $chkRes, $chkArr)) { $c.Add_CheckedChanged($applyWin) }
+    foreach ($c in @($chkBorder, $chkTask, $chkRes, $chkArr, $chkPack)) { $c.Add_CheckedChanged($applyWin) }
 
     $bArr2.Add_Click({ $n = Invoke-Arrange; Update-WindowList; Write-Log "Arranged $n window(s)." })
     $bSave.Add_Click({
@@ -2087,22 +2281,25 @@ function New-MainForm {
     $script:ChkRemember = $chkRem
     Set-Tip $chkRem 'Windows keeps the master password for your Windows account, so anyone using this Windows login can open Wiz Launcher.'
 
-    $gUpd = Add-Group $tSet 'Game updates' 14 198 564 110
+    $gUpd = Add-Group $tSet 'Updates' 14 198 564 136
     $chkUpd = Add-Check $gUpd 'Check for Wizard101 updates before launching' 14 24 ([bool]$script:S.CheckGameUpdates)
-    $chkOff = Add-Check $gUpd 'When updating, log in to KingsIsle''s launcher for me' 14 48 ([bool]$script:S.OfficialAutoLogin)
+    $chkOff = Add-Check $gUpd 'When updating Wizard101, log in to KingsIsle''s launcher for me' 14 48 ([bool]$script:S.OfficialAutoLogin)
+    $chkApp = Add-Check $gUpd 'Check for new versions of Wiz Launcher when it opens' 14 72 ([bool]$script:S.CheckAppUpdates)
     Set-Tip $chkUpd 'Updates are always installed by KingsIsle''s own launcher. Wiz Launcher only checks the version and fills in the login.'
     Set-Tip $chkOff 'Uses the first account being launched.'
-    $bUpdate = Add-Button $gUpd 'Check for update now' 14 74 190 28
-    $script:ChkUpdates = $chkUpd; $script:ChkOfficialLogin = $chkOff
+    Set-Tip $chkApp 'New versions come from GitHub. Wiz Launcher asks before updating, and your accounts and settings are kept.'
+    $bUpdate = Add-Button $gUpd 'Check for game update' 14 98 220 28
+    $bAppUpd = Add-Button $gUpd 'Check for Wiz Launcher update' 242 98 230 28
+    $script:ChkUpdates = $chkUpd; $script:ChkOfficialLogin = $chkOff; $script:ChkAppUpdates = $chkApp
 
-    $gTools = Add-Group $tSet 'Startup and tools' 14 316 564 124
+    $gTools = Add-Group $tSet 'Startup and tools' 14 342 564 92
     $chkStart = Add-Check $gTools 'Launch the ticked accounts as soon as Wiz Launcher opens' 14 24 ([bool]$script:S.LaunchOnStart)
     $script:ChkStart = $chkStart
     $bShortcut = Add-Button $gTools 'Create desktop shortcut' 14 52 172 30
     $bData     = Add-Button $gTools 'Open data folder' 196 52 172 30
     $bRestore  = Add-Button $gTools 'Undo game video changes' 378 52 172 30
     Set-Tip $bRestore 'Puts back the game''s settings files exactly as they were before Wiz Launcher first changed them.'
-    Add-Note $gTools "Settings are saved automatically.  Wiz Launcher $AppVersion" 14 92 536 | Out-Null
+    Set-Tip $bData 'Your vault, settings, log and backups. Settings are saved automatically.'
 
     $updateBinState = {
         if (Test-WizBin $script:S.BinPath) { $script:BinState.Text = 'Wizard101 found.'; $script:BinState.ForeColor = $script:Good }
@@ -2131,6 +2328,11 @@ function New-MainForm {
     $chkUpd.Add_CheckedChanged({ $script:S.CheckGameUpdates = $script:ChkUpdates.Checked; Save-Settings })
     $chkOff.Add_CheckedChanged({ $script:S.OfficialAutoLogin = $script:ChkOfficialLogin.Checked; Save-Settings })
     $chkStart.Add_CheckedChanged({ $script:S.LaunchOnStart = $script:ChkStart.Checked; Save-Settings })
+    $chkApp.Add_CheckedChanged({ $script:S.CheckAppUpdates = $script:ChkAppUpdates.Checked; Save-Settings })
+    $bAppUpd.Add_Click({
+        $script:Tabs.SelectedTab = $script:TabLaunch
+        Invoke-Busy { Invoke-AppUpdate $false }
+    })
     $bShortcut.Add_Click({
         try { New-DesktopShortcut; Show-Info 'Added "Wiz Launcher" to your desktop.' }
         catch { Show-Error "Could not create the shortcut: $($_.Exception.Message)" }
@@ -2150,7 +2352,7 @@ function New-MainForm {
             Write-Log 'Checking for Wizard101 updates...'
             $st = Get-GameUpdateStatus $false
             Update-HeaderStatus $st
-            if ($st.Error) { Write-Log "Could not check for game updates: $($st.Error)."; return }
+            if ($st.Error) { Write-Log "Could not check for game updates: $($st.Error)"; return }
             if ($st.Unknown) { Write-Log "Couldn't tell which Wizard101 version is installed (latest is $($st.Latest))."; return }
             if ($st.UpToDate) { Write-Log "Wizard101 is up to date ($($st.Installed))."; return }
             $from = if ($st.Installed) { $st.Installed } else { 'unknown' }
@@ -2178,6 +2380,10 @@ function New-MainForm {
         $f.Activate()
         Write-Log "Wiz Launcher $AppVersion ready."
         foreach ($n in $script:StartupNotes) { Write-Log $n }
+        if ($script:S.JustUpdatedFrom) {
+            Write-Log "Wiz Launcher was updated from $($script:S.JustUpdatedFrom) to $AppVersion. See CHANGELOG.md for what's new."
+            $script:S.JustUpdatedFrom = ''; Save-Settings
+        }
         if ($Preview) { Write-Log 'Preview mode: made-up accounts, nothing is saved and launching is turned off.'; $script:HeaderSub.Text = 'Preview - made-up accounts'; return }
         if (-not $script:S.ShortcutOffered) {
             $script:S.ShortcutOffered = $true
@@ -2198,12 +2404,14 @@ function New-MainForm {
                 Write-Log 'Checking for Wizard101 updates...'
                 $st = Get-GameUpdateStatus $false
                 Update-HeaderStatus $st
-                if ($st.Error) { Write-Log "Could not check for game updates: $($st.Error)." }
+                if ($st.Error) { Write-Log "Could not check for game updates: $($st.Error)" }
                 elseif ($st.Unknown) { Write-Log "Couldn't tell which Wizard101 version is installed." }
                 elseif ($st.UpToDate) { Write-Log "Wizard101 is up to date ($($st.Installed))." }
                 else { Write-Log "A Wizard101 update is available ($($st.Latest)). It will be installed when you launch." }
             } $false
         }
+        if ($script:CloseAfterBusy) { return }
+        if ($script:S.CheckAppUpdates) { Invoke-Busy { Invoke-AppUpdate $true } }
         if ($script:CloseAfterBusy) { return }
         if ($script:S.LaunchOnStart) {
             $sel = @(foreach ($it in $script:Lv.Items) { if ($it.Checked) { $script:Accounts[$it.Index] } })
@@ -2317,6 +2525,7 @@ function Update-HeaderStatus($st) {
     $parts = @(('{0} account{1}' -f $script:Accounts.Count, $(if ($script:Accounts.Count -eq 1) { '' } else { 's' })))
     if ($script:RunningCount) { $parts += "$($script:RunningCount) running" }
     if ($script:GameState) { $parts += $script:GameState }
+    if ($script:AppUpdateState) { $parts += $script:AppUpdateState }
     $script:HeaderSub.Text = $parts -join '   |   '
 }
 
@@ -2340,6 +2549,7 @@ function Update-GridInfo {
     $cr = Get-GridSize $count
     $txt = 'Grid {0} x {1}: each tile is {2}x{3}. Auto-resolution will use {4}x{5}.' -f $cr[0], $cr[1], $c.W, $c.H, $res.W, $res.H
     if (-not $res.Fits) { $txt += ' Even that is too big for the tile, so windows will overlap - pick a smaller grid.' }
+    elseif ($script:S.PackWindows -and ($c.W -gt $res.W -or $c.H -gt $res.H)) { $txt += ' Windows sit edge to edge; the spare space is at the screen edges.' }
     $script:GridInfo.Text = $txt
     $script:GridInfo.ForeColor = if ($res.Fits) { $script:Muted } else { $script:Bad }
 }
@@ -2365,7 +2575,8 @@ try {
     if (-not $Preview) {
         $script:Mutex = New-Object System.Threading.Mutex($false, 'Local\WizLauncher-single-instance')
         $owned = $false
-        try { $owned = $script:Mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $owned = $true }
+        $waitMs = if ($Restarted) { 30000 } else { 0 }    # after an update the old copy is still closing
+        try { $owned = $script:Mutex.WaitOne($waitMs) } catch [System.Threading.AbandonedMutexException] { $owned = $true }
         if (-not $owned) { Show-Info 'Wiz Launcher is already open - look for it on the taskbar.'; return }
     }
 
@@ -2378,4 +2589,6 @@ try {
     [void]$main.ShowDialog()
 } catch {
     Show-Error ("Wiz Launcher hit an error:`n`n{0}`n`nLine {1}" -f $_.Exception.Message, $_.InvocationInfo.ScriptLineNumber)
+} finally {
+    if ($script:Mutex) { try { $script:Mutex.ReleaseMutex() } catch { } }
 }
