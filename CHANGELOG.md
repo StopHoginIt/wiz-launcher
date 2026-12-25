@@ -1,0 +1,63 @@
+# Changelog
+
+The version is shown in Wiz Launcher's window title.
+
+## 0.3.0 - 2026-12-25
+
+A clean-up after a ten-part review of the whole app.
+
+**New look**
+- Purple header with the game icon, the account count, how many are running and whether Wizard101 is up to date.
+- Status column on the Launch tab ("Running"), a coloured activity log and a status bar.
+- Settings grouped into boxes; labels size themselves so nothing overlaps or gets cut off.
+- The main window opens where you left it, and no longer starts minimized.
+
+**Launching**
+- **Stop** button: the Launch button turns into Stop while launching or installing an update.
+- Progress in the log and title ("Launching Alt 1 (2 of 4)") and a clear summary at the end.
+- Each login goes to the game window of the process Wiz Launcher just started, never to another game window.
+- Wiz Launcher no longer freezes if a game window hangs while the login is typed.
+- Accounts that are already open are skipped before the update check, so a launch with everyone open just re-arranges.
+- New option: launch the ticked accounts as soon as Wiz Launcher opens (one-click start).
+- Double-clicking an empty part of the list no longer launches the last selected account.
+- The tick boxes are saved as soon as you change them.
+
+**Game updates**
+- The update check runs in the background, so the window never freezes, and gives up after 6 seconds.
+- An installed build newer than the server's counts as up to date; an unreadable one no longer causes an endless "update".
+- If game windows are open when an update is found, you can close them and click Retry instead of starting over.
+- The password box in KingsIsle's launcher is checked to be masked before anything is typed into it.
+- Only KingsIsle launcher processes from your own Wizard101 folder are closed.
+- Steam installs ask whether to wait for Steam or launch anyway.
+
+**Accounts and safety**
+- Only one copy of Wiz Launcher can run at a time (two copies could overwrite each other's accounts).
+- vault.dat and settings.json are saved safely (written to a temp file first, previous copy kept as .bak).
+- A damaged vault is recognised as damaged (not "wrong password"), with an offer to use the backup.
+- "Forgot it?" on the unlock screen lets you start over; the old file is kept, never deleted.
+- Master password confirmation is case-sensitive, and new master passwords need at least 8 characters.
+- Changing the master password is one dialog and keeps "unlock automatically" as it was.
+- New accounts get a nickname like "Account 2" instead of falling back to the username.
+- Editing an account no longer shows the saved password (leave it empty to keep it).
+- The old wiz-multi login files can be deleted after they're imported.
+- Saving after an edit is instant (the vault key is kept in memory after unlocking).
+
+**Windows and compatibility**
+- Works on .NET Framework 4.5+ (no longer needs 4.7.2), and restarts itself correctly if opened with PowerShell 7, 32-bit PowerShell or Windows Terminal.
+- Folders with [ ] in their name work; Steam libraries on other drives are found; you can pick the Wizard101 folder or its Bin folder.
+- With more windows than tiles, every window is still arranged (extras share a tile) and the log says so.
+- Restore layout skips positions on monitors that are no longer connected; minimized windows aren't saved off-screen.
+- Maximized game windows are restored before arranging; leftover window edges are removed in borderless mode.
+- config.xml keeps its original encoding, and the log says when a setting it needs is missing.
+- Undo game video changes refuses while the game is running and offers to turn off Auto-resolution.
+- The .bat explains when a company or school policy blocks PowerShell instead of silently doing nothing.
+- An activity log file (launcher.log, nicknames only) in the data folder for troubleshooting.
+
+## 0.2.0 - 2026-12-23
+
+- Checks for Wizard101 updates before launching and installs them with KingsIsle's own launcher, logging in there for you.
+- "Check for game update" button and settings for the update check and the automatic login.
+
+## 0.1.0 - 2026-11
+
+- First version: encrypted account vault, launch + auto-login, Quick Launch, grid tiling, auto-resolution, borderless windows, save/restore layout.
