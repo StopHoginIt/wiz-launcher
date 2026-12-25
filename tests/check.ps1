@@ -27,6 +27,10 @@ $isWinPS = $PSVersionTable.PSEdition -ne 'Core'
 if ($isWinPS) {
     # The same C# compiler Add-Type uses in Windows PowerShell 5.1 (run by Test-UpdateScript above).
     Check 'C# helpers were compiled on .NET Framework' (-not $script:CSharpCheckSkipped) 'the compile check could not run'
+    # ...and the check really catches a version that wouldn't start (C# 6 syntax).
+    $broken = $text.Replace('public static class WizNet {', "public static class WizNet {`n    public static string Zz = `$`"x{1}`";")
+    $whyBroken = Test-UpdateScript $broken $version
+    Check 'a copy whose C# would not compile is refused' ($whyBroken -match "doesn't compile") $whyBroken
 } else {
     Write-Host 'NOTE  not Windows PowerShell 5.1: the C# compile check was skipped'
 }
