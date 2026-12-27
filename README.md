@@ -46,7 +46,8 @@ If Windows asks "Do you want to run this file?" or says "Windows protected your 
 - **Double-click** an account to launch just that one.
 - **Quick launch (no login)** opens one game window at the login screen, for you to type in yourself.
 - **Arrange windows** puts every open game window back into its tile.
-- The **Status** column shows which accounts are running. Accounts that are already open are skipped.
+- The **Status** column shows which accounts are open and whether their login was typed (**Login sent**). Wiz Launcher can't see whether the game accepted it. Accounts that are already open are skipped.
+- **Login went wrong?** Right-click the account → **Restart and log in again**. It closes that game window and starts it fresh.
 - Want it fully hands-off? Tick **Unlock automatically** and **Launch the ticked accounts as soon as Wiz Launcher opens** on the Settings tab. Then one double-click on the shortcut gets everyone logged in and tiled.
 
 ## Window layout (Windows tab)
@@ -60,11 +61,12 @@ If Windows asks "Do you want to run this file?" or says "Windows protected your 
 | Auto-resolution | Sets each game's resolution to fit its tile when it launches | On |
 | Arrange windows automatically after launching | Tiles the windows when launching finishes | On |
 | Keep windows together | Puts the windows edge to edge and leaves the spare space at the screen edges (see below) | On |
+| Hide the taskbar while playing | Turns on Windows' own taskbar auto-hide, on every monitor, while a game is open. Move the mouse to the screen edge to see the taskbar. Your setting is put back when the last game closes or when you close Wiz Launcher, so keep Wiz Launcher open while you play. | Off |
 
 The line under the settings shows the tile size and the resolution that will be used, and warns you if windows would overlap.
 
 **Why windows don't fill their tile exactly:** Wizard101 only runs at fixed resolutions (the list is in the game's `Bin\Capabilities.log`: 1280x720, 1366x768, 1920x1080 and so on). Wiz Launcher picks the largest one that fits each tile and never stretches a window, because a stretched game window makes mouse clicks land in the wrong place. For example, on a 2880x1620 laptop screen a 2x2 grid has 1440x810 tiles, so the games run at 1366x768. With **Keep windows together** on, the four windows touch and the leftover space becomes a thin border around the outside; with it off, each window is centered in its tile and the gaps end up between the windows. To make the windows bigger, use fewer tiles (for example 2x1), turn on **Use the whole screen, including the taskbar area**, or keep **Borderless windows** on.
-**Save layout / Restore layout** remember where each window was, if you'd rather place them by hand.
+**Save layout / Restore layout** remember where each window was, if you'd rather place them by hand. Accounts that aren't open when you save keep the position they had.
 
 ## Game updates
 
@@ -102,7 +104,7 @@ Good to know:
 | Check for Wizard101 updates / log in to the official Wizard101 launcher for me | See [Game updates](#game-updates). |
 | Check for new versions of Wiz Launcher when it opens | See [Updating Wiz Launcher](#updating-wiz-launcher). |
 | Launch the ticked accounts as soon as Wiz Launcher opens | For one-click starts. |
-| Undo game video changes | Puts back the game's settings files as they were before Wiz Launcher first changed them. Close the game first. It offers to turn off Auto-resolution too, otherwise the next launch changes them again. |
+| Undo game video changes | Puts back the resolution, windowed mode and window position from before Wiz Launcher first changed them. Your other game options stay as they are. Close the game first. It offers to turn off Auto-resolution too, otherwise the next launch changes them again. |
 
 Settings are saved as soon as you change them.
 
@@ -112,14 +114,14 @@ Everything personal stays in `%APPDATA%\WizLauncher` (**Settings → Open data f
 
 | File | What's in it |
 |---|---|
-| `vault.dat` | Your accounts, encrypted with your master password. **Back this file up.** `vault.dat.bak` is the previous copy. |
+| `vault.dat` | Your accounts, encrypted with your master password. **Back this file up.** `vault.dat.bak` is the previous copy; if `vault.dat` goes missing or is damaged, Wiz Launcher offers to use it. |
 | `settings.json` | Options, ticked accounts and saved layout (nicknames only, no usernames or passwords) |
 | `launcher.log` | The activity log (nicknames only) - useful if something goes wrong |
 | `backup\` | The game's original `config.xml` / `preferences.xml` |
 | `update\previous\` | The Wiz Launcher version you had before the last update |
 
 - **New PC:** before the first run, open File Explorer, type `%APPDATA%` in the address bar, make a folder called `WizLauncher`, and put your `vault.dat` (and `settings.json` if you want your options) in it. Then start Wiz Launcher and enter your master password. You'll need it once, because "unlock automatically" doesn't move between PCs.
-- **Forgot the master password:** it can't be recovered. On the unlock screen click **Forgot it?** to start over; the old file is kept (renamed), never deleted.
+- **Forgot the master password:** it can't be recovered. On the unlock screen click **Forgot it?** to start over; the old file is kept as `vault.dat.forgotten-<date>`, never deleted. If you remember the password later, close Wiz Launcher and rename that file back to `vault.dat`.
 - **Moved the Wiz Launcher folder?** Make the desktop shortcut again (**Settings → Create desktop shortcut**).
 
 ## Troubleshooting
@@ -130,6 +132,7 @@ Everything personal stays in `%APPDATA%\WizLauncher` (**Settings → Open data f
 - **"Connection Lost!" or the login fails straight away:** usually the game needs an update. Press **Settings → Check for Wizard101 update**.
 - **The update never finishes:** look at the official Wizard101 launcher window. Log in there yourself if it's waiting, or press **Stop**.
 - **Gaps between the game windows:** turn on **Keep windows together** on the Windows tab. See [why windows don't fill their tile](#window-layout-windows-tab).
+- **The taskbar stays hidden after playing:** open Wiz Launcher once with no game running and it puts your setting back. You can also change it in Windows under **Settings → Personalization → Taskbar → Taskbar behaviors**.
 - **Windows overlap a little:** the game's smallest size is bigger than the tiles (for example 3 or 4 accounts on a 1920x1080 screen). They stay on the screen; for no overlap use fewer tiles, or a bigger or second monitor.
 - **"Skipped the Wiz Launcher update check" / "Couldn't check for Wiz Launcher updates":** this never stops you playing. "Are you online?" means no internet, or GitHub is blocked on this network. "Aren't on GitHub for everyone yet" means this project page isn't public: get new versions from whoever sent you Wiz Launcher, or untick **Check for new versions of Wiz Launcher when it opens**.
 - **"Windows didn't let Wiz Launcher change the files in its folder":** move the Wiz Launcher folder out of Program Files (or out of a folder that Windows Security's Controlled folder access protects), for example to `C:\Games\Wiz Launcher`, and make the desktop shortcut again.
@@ -162,7 +165,7 @@ Security problems (for example something that could expose saved logins, or the 
 | `WizLauncher.ps1` | The app itself (one PowerShell script) |
 | `legacy/` | The older command-line scripts. Not maintained and they skip the update check - use Wiz Launcher instead. See [legacy/README.md](legacy/README.md). |
 | `CHANGELOG.md` | What changed in each version (the version is shown in the window title). Each version's notes are what the app shows as "What's new". |
-| `tests/check.ps1` | Release checks run on Windows PowerShell 5.1 for every change (not needed to use Wiz Launcher) |
+| `tests/` | Release checks and behavior tests, run on Windows PowerShell 5.1 for every change (not needed to use Wiz Launcher) |
 | `LICENSE` | The MIT license |
 
 To see the window without touching your real accounts, open a command prompt in the Wiz Launcher folder and run `"Wiz Launcher.bat" -Preview`: it shows made-up accounts, saves nothing, and can't launch the game or install updates.
@@ -174,7 +177,7 @@ Wiz Launcher is open source. Bug reports and pull requests are welcome (see [Rep
 - Nothing that could look like cheating: no reading or changing game memory, no injecting, no automating gameplay. Only the login keystrokes and moving windows.
 - Never put usernames, passwords or email addresses in code, issues or commits.
 - If you change the C# block, keep it C# 5 and raise `$WizApiVersion` and `WizWin.ApiVersion` together.
-- `tests/check.ps1` must pass. GitHub runs it on Windows PowerShell 5.1 for every pull request.
+- `tests/check.ps1`, `tests/behavior.ps1` and `tests/smoke.ps1` must pass. GitHub runs them on Windows PowerShell 5.1 for every pull request.
 - Releasing (maintainer): raise `$AppVersion` and add a section at the top of `CHANGELOG.md`. Everything merged into `main` with a higher version is offered to every user by the built-in updater.
 
 ## License

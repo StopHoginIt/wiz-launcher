@@ -24,7 +24,7 @@ param(
     [switch]$Restarted    # started by Wiz Launcher itself after an update: wait for the old copy to close
 )
 
-$AppVersion = '0.4.1'
+$AppVersion = '0.4.2'
 $ErrorActionPreference = 'Stop'
 $ScriptPath = $PSCommandPath
 trap {
@@ -71,7 +71,7 @@ if (-not $env:WIZ_REHOSTED -and [Environment]::OSVersion.Platform -eq 'Win32NT' 
 # ============================================================ Win32 + network + crypto helpers (C# 5)
 # Bump $WizApiVersion whenever the C# below changes: a PowerShell window that already
 # loaded an older copy can't load the new one, so it has to be closed first.
-$WizApiVersion = 5
+$WizApiVersion = 6
 $loaded = 'WizWin' -as [type]
 if ($loaded -and $loaded::ApiVersion -ne $WizApiVersion) {
     throw 'Wiz Launcher was updated while this PowerShell window was open. Close this window and start Wiz Launcher again.'
@@ -89,7 +89,7 @@ using System.Threading;
 using System.Threading.Tasks;
 
 public static class WizWin {
-    public const int ApiVersion = 5;
+    public const int ApiVersion = 6;
 
     private delegate bool EnumProc(IntPtr hWnd, IntPtr lParam);
     [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
@@ -122,6 +122,10 @@ public static class WizWin {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern uint PrivateExtractIconsW(string file, int index, int cx, int cy, IntPtr[] icons, int[] ids, uint n, uint flags);
     [DllImport("dwmapi.dll")] private static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
     [DllImport("user32.dll")] private static extern bool FlashWindow(IntPtr h, bool invert);
+    [DllImport("shell32.dll")] private static extern IntPtr SHAppBarMessage(uint msg, ref APPBARDATA data);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct APPBARDATA { public int cbSize; public IntPtr hWnd; public uint uCallbackMessage; public uint uEdge; public RECT rc; public IntPtr lParam; }
 
     [StructLayout(LayoutKind.Sequential)]
     public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
@@ -171,6 +175,9 @@ public static class WizWin {
 
     // Sets another program's window title without hanging if that window is frozen.
     public static bool SetTitle(IntPtr h, string text) { return SendText(h, WM_SETTEXT, text); }
+
+    // Asks a window to close, the same as clicking its X. Doesn't wait and never forces it.
+    public static void CloseWindow(IntPtr h) { PostMessageW(h, 0x0010, IntPtr.Zero, IntPtr.Zero); }
 
     public static string GetTitle(IntPtr h) {
         StringBuilder sb = new StringBuilder(512);
@@ -356,6 +363,18 @@ public static class WizWin {
     }
 
     public static void Flash(IntPtr h) { try { FlashWindow(h, true); } catch { } }
+
+    // ---- Windows' own "automatically hide the taskbar" setting
+    // The state is a set of flags: 1 = auto-hide, 2 = always on top.
+    public static int GetTaskbarState() {
+        APPBARDATA d = new APPBARDATA(); d.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+        return (int)SHAppBarMessage(4, ref d).ToInt64();         // ABM_GETSTATE
+    }
+    public static void SetTaskbarState(int state) {
+        APPBARDATA d = new APPBARDATA(); d.cbSize = Marshal.SizeOf(typeof(APPBARDATA));
+        d.lParam = new IntPtr(state);
+        SHAppBarMessage(10, ref d);                              // ABM_SETSTATE
+    }
 }
 
 // Asks the Wizard101 patch server which game build is current, the same first
@@ -695,9 +714,12 @@ function Write-FileAtomic([string]$path, [string]$text) {
     if ([IO.File]::Exists($path)) {
         try { [IO.File]::Replace($tmp, $path, "$path.bak") }
         catch {
-            [IO.File]::Copy($path, "$path.bak", $true)
-            [IO.File]::Copy($tmp, $path, $true)
-            [IO.File]::Delete($tmp)
+            # A failed swap can leave the old file under its .bak name only.
+            if ([IO.File]::Exists($path)) {
+                [IO.File]::Copy($path, "$path.bak", $true)
+                [IO.File]::Copy($tmp, $path, $true)
+                [IO.File]::Delete($tmp)
+            } else { [IO.File]::Move($tmp, $path) }
         }
     } else {
         [IO.File]::Move($tmp, $path)
@@ -705,8 +727,14 @@ function Write-FileAtomic([string]$path, [string]$text) {
 }
 
 # ============================================================ finding the game
+# Join-Path stops with an error when the drive doesn't exist (an unplugged disk, an old Steam
+# library), so game paths are put together with this instead. '' = not a usable path.
+function Join-GamePath([string]$dir, [string]$name) {
+    if (-not $dir) { return '' }
+    try { return [IO.Path]::Combine($dir, $name) } catch { return '' }
+}
 function Test-WizBin([string]$dir) {
-    return [bool]($dir -and [IO.File]::Exists((Join-Path $dir 'WizardGraphicalClient.exe')))
+    return [bool]($dir -and [IO.File]::Exists((Join-GamePath $dir 'WizardGraphicalClient.exe')))
 }
 
 # Accepts the Bin folder or the Wizard101 folder above it. Returns the Bin folder or ''.
@@ -714,25 +742,25 @@ function Resolve-WizBin([string]$dir) {
     if (-not $dir) { return '' }
     $dir = $dir.Trim().Trim('"').TrimEnd('\')
     if (Test-WizBin $dir) { return $dir }
-    $bin = Join-Path $dir 'Bin'
+    $bin = Join-GamePath $dir 'Bin'
     if (Test-WizBin $bin) { return $bin }
     return ''
 }
 
 function Find-WizBin {
     $roots = New-Object System.Collections.ArrayList
-    if ($env:ProgramData) { [void]$roots.Add((Join-Path $env:ProgramData 'KingsIsle Entertainment\Wizard101')) }
+    if ($env:ProgramData) { [void]$roots.Add((Join-GamePath $env:ProgramData 'KingsIsle Entertainment\Wizard101')) }
     # Steam: its own folder plus every library listed in libraryfolders.vdf
     $steamDirs = @()
     try { $steamDirs += (Get-ItemProperty -LiteralPath 'HKCU:\Software\Valve\Steam' -ErrorAction Stop).SteamPath -replace '/', '\' } catch { }
-    if (${env:ProgramFiles(x86)}) { $steamDirs += Join-Path ${env:ProgramFiles(x86)} 'Steam' }
-    if ($env:ProgramFiles) { $steamDirs += Join-Path $env:ProgramFiles 'Steam' }
+    if (${env:ProgramFiles(x86)}) { $steamDirs += Join-GamePath ${env:ProgramFiles(x86)} 'Steam' }
+    if ($env:ProgramFiles) { $steamDirs += Join-GamePath $env:ProgramFiles 'Steam' }
     foreach ($sd in ($steamDirs | Where-Object { $_ } | Select-Object -Unique)) {
-        [void]$roots.Add((Join-Path $sd 'steamapps\common\Wizard101'))
-        $vdf = Join-Path $sd 'steamapps\libraryfolders.vdf'
+        [void]$roots.Add((Join-GamePath $sd 'steamapps\common\Wizard101'))
+        $vdf = Join-GamePath $sd 'steamapps\libraryfolders.vdf'
         if ([IO.File]::Exists($vdf)) {
             foreach ($m in [regex]::Matches([IO.File]::ReadAllText($vdf), '"path"\s+"([^"]+)"')) {
-                [void]$roots.Add((Join-Path ($m.Groups[1].Value -replace '\\\\', '\') 'steamapps\common\Wizard101'))
+                [void]$roots.Add((Join-GamePath ($m.Groups[1].Value -replace '\\\\', '\') 'steamapps\common\Wizard101'))
             }
         }
     }
@@ -751,19 +779,22 @@ function Find-WizBin {
 # Path of a file in the Bin folder, or $null when no Bin folder is set.
 function Get-BinFile([string]$name) {
     if (-not $script:S.BinPath) { return $null }
-    return Join-Path $script:S.BinPath $name
+    return Join-GamePath $script:S.BinPath $name
 }
 function Get-GameExe { Get-BinFile 'WizardGraphicalClient.exe' }
-function Get-GameRoot { if ($script:S.BinPath) { Split-Path -Parent $script:S.BinPath } else { $null } }
+function Get-GameRoot { if ($script:S.BinPath) { [IO.Path]::GetDirectoryName($script:S.BinPath) } else { $null } }
 function Test-SteamInstall { [bool]((Get-GameRoot) -match '\\steamapps\\') }
 
 # ============================================================ settings
 $script:Defaults = [ordered]@{
     BinPath            = ''
+    LastBinPath        = ''        # the game folder from last time, when it can't be found now (unplugged drive)
     Layout             = 'Auto'
     Monitor            = ''        # device name, '' = main monitor
     Borderless         = $true
     CoverTaskbar       = $true
+    HideTaskbar        = $false    # turn on Windows' own taskbar auto-hide while the game is open
+    TaskbarBefore      = ''        # the taskbar state to put back; '' = Wiz Launcher hasn't changed it
     PackWindows        = $true     # windows edge to edge, spare space at the screen edges
     AutoResolution     = $true
     ArrangeAfterLaunch = $true
@@ -786,13 +817,34 @@ $script:S = [ordered]@{}
 foreach ($k in $script:Defaults.Keys) { $script:S[$k] = $script:Defaults[$k] }
 $script:StartupNotes = New-Object System.Collections.ArrayList   # shown in the log once the window is up
 
+# Reads a settings file. Returns $null when it's missing, damaged or stays locked by another program.
+function Read-SettingsFile([string]$path) {
+    for ($try = 1; $try -le 4; $try++) {
+        if (-not [IO.File]::Exists($path)) { return $null }
+        try { $text = [IO.File]::ReadAllText($path) }
+        catch { Start-Sleep -Milliseconds 150; continue }
+        try { $j = ConvertFrom-Json -InputObject $text } catch { return $null }
+        if ($j -is [System.Management.Automation.PSCustomObject]) { return $j }
+        return $null
+    }
+    return $null
+}
+
 function Import-Settings {
-    if ([IO.File]::Exists($SettingsPath)) {
-        $j = $null
-        try { $j = [IO.File]::ReadAllText($SettingsPath) | ConvertFrom-Json }
-        catch {
-            try { [IO.File]::Copy($SettingsPath, "$SettingsPath.bad", $true) } catch { }
-            [void]$script:StartupNotes.Add('settings.json was damaged, so default settings are being used (the old file is saved as settings.json.bad).')
+    $bak = "$SettingsPath.bak"
+    if ([IO.File]::Exists($SettingsPath) -or [IO.File]::Exists($bak)) {
+        $j = Read-SettingsFile $SettingsPath
+        if (-not $j) {
+            $had = [IO.File]::Exists($SettingsPath)
+            if ($had -and -not $Preview) { try { [IO.File]::Copy($SettingsPath, "$SettingsPath.bad", $true) } catch { } }
+            $j = Read-SettingsFile $bak
+            if ($j) {
+                # Put the good copy back now: the next save would turn the damaged file into the backup.
+                if (-not $Preview) { try { [IO.File]::Copy($bak, $SettingsPath, $true) } catch { } }
+                [void]$script:StartupNotes.Add('settings.json was missing or damaged, so the backup copy of your settings is being used.')
+            } else {
+                [void]$script:StartupNotes.Add('settings.json was damaged, so default settings are being used (the old file is saved as settings.json.bad).')
+            }
         }
         if ($j) {
             foreach ($p in $j.PSObject.Properties) {
@@ -820,8 +872,21 @@ function Import-Settings {
     if ($Layouts -notcontains $script:S.Layout) { $script:S.Layout = 'Auto' }
     $script:S.LoginWaitSeconds = [math]::Min(60, [math]::Max(2, [int]$script:S.LoginWaitSeconds))
     $script:S.KeyDelayMs = [math]::Min(200, [math]::Max(0, [int]$script:S.KeyDelayMs))
-    $script:S.BinPath = Resolve-WizBin $script:S.BinPath
-    if (-not $script:S.BinPath) { $script:S.BinPath = Find-WizBin }
+    # The folder used before comes first, so a game on a drive that was unplugged is found again
+    # once the drive is back.
+    $saved = $script:S.BinPath
+    $last = Resolve-WizBin $script:S.LastBinPath
+    if ($last) { $script:S.BinPath = $last; $script:S.LastBinPath = '' }
+    else {
+        $script:S.BinPath = Resolve-WizBin $saved
+        if (-not $script:S.BinPath) {
+            if ($saved) {
+                if (-not $script:S.LastBinPath) { $script:S.LastBinPath = $saved }
+                [void]$script:StartupNotes.Add("Wizard101 isn't at $saved any more. If it's on a drive that isn't connected, connect it and open Wiz Launcher again.")
+            }
+            $script:S.BinPath = Find-WizBin
+        }
+    }
 }
 
 function Save-Settings {
@@ -892,7 +957,10 @@ function Set-RememberKey([bool]$on) {
     $script:S.RememberKey = if ($on -and $script:Master) { Protect-Text $script:Master } else { '' }
     Save-Settings
     # the backup copy would still hold the old key
-    if (-not $Preview) { try { [IO.File]::Copy($SettingsPath, "$SettingsPath.bak", $true) } catch { } }
+    if (-not $Preview) {
+        try { [IO.File]::Copy($SettingsPath, "$SettingsPath.bak", $true) } catch { }
+        if (-not $on) { try { [IO.File]::Delete("$SettingsPath.bad") } catch { } }
+    }
 }
 
 # Bring in logins saved by the older wiz-multi script (Windows-encrypted .xml files)
@@ -1071,6 +1139,8 @@ function Confirm-YesNo([string]$text, [bool]$defaultNo = $false) {
     ([System.Windows.Forms.MessageBox]::Show($text, 'Wiz Launcher', 'YesNo', 'Question', $def)) -eq 'Yes'
 }
 
+function Read-YesNoCancel([string]$text) { [string][System.Windows.Forms.MessageBox]::Show($text, 'Wiz Launcher', 'YesNoCancel', 'Warning') }
+
 # Master password dialog.
 #   create : new password + confirm (+ "unlock automatically")
 #   unlock : password (+ "unlock automatically", "Forgot it?")
@@ -1164,13 +1234,19 @@ function Show-AccountDialog($acct) {
 }
 
 # ============================================================ unlock / first run
-function New-Vault([string]$message) {
+# $aside: 'damaged' or 'forgotten' = there is an old vault. It's only moved out of the way after the
+# new password has been chosen, so Cancel leaves everything as it was.
+function New-Vault([string]$message, [string]$aside = '') {
     $r = Show-MasterDialog 'create' $message
     if (-not $r) { return $false }
+    if ($aside) {
+        $kept = Move-VaultAside $aside
+        [void]$script:StartupNotes.Add("Started a new accounts file. The old one was kept in the data folder as $kept.")
+    }
     $script:Master = $r.Password
     $script:Accounts.Clear()
     $imp = Import-OldLogins
-    Save-Vault
+    Save-Vault $true
     Set-RememberKey $r.Remember
     if ($imp.Count -gt 0) {
         [void]$script:StartupNotes.Add("Imported $($imp.Count) login(s) saved by the old wiz-multi script.")
@@ -1190,12 +1266,27 @@ function Move-VaultAside([string]$why, [bool]$keepRemember = $false) {
     return (Split-Path -Leaf $dest)
 }
 
+# vault.dat is gone (deleted, or quarantined by antivirus) but its backup is still there: offer it
+# instead of treating this as a first run, which would overwrite the backup.
+# Returns $false when Wiz Launcher should close without changing anything.
+function Restore-MissingVault {
+    $bak = "$VaultPath.bak"
+    if (-not [IO.File]::Exists($bak) -or -not [WizVault]::IsWellFormed([IO.File]::ReadAllText($bak))) { return $true }
+    $when = (Get-Item -LiteralPath $bak).LastWriteTime
+    $a = Read-YesNoCancel ("Your saved accounts file (vault.dat) is missing, but there is a backup copy from {0:g}.`n`nYes: use the backup. Changes made after that will be missing.`nNo: start over with a new master password. The backup is kept in the data folder.`nCancel: close Wiz Launcher without changing anything." -f $when)
+    if ($a -eq 'Yes') { [IO.File]::Copy($bak, $VaultPath); return $true }
+    if ($a -ne 'No') { return $false }
+    [IO.File]::Move($bak, ('{0}.old-{1:yyyyMMdd-HHmmss}' -f $VaultPath, (Get-Date)))
+    return $true
+}
+
 function Initialize-Vault {
     if ($Preview) {
         foreach ($n in 'Main', 'Alt 1', 'Alt 2', 'Alt 3') { [void]$script:Accounts.Add([pscustomobject]@{ Label = $n; Username = 'demo'; Password = 'demo' }) }
         $script:S.Checked = @('Main', 'Alt 1', 'Alt 2', 'Alt 3')
         return $true
     }
+    if (-not [IO.File]::Exists($VaultPath) -and -not (Restore-MissingVault)) { return $false }
     if (-not [IO.File]::Exists($VaultPath)) {
         return (New-Vault 'Choose a master password. It protects your saved Wizard101 logins. If you forget it they can''t be recovered and you''ll need to add your accounts again.')
     }
@@ -1211,8 +1302,7 @@ function Initialize-Vault {
             } else { return $false }
         } else {
             if (-not (Confirm-YesNo "Your saved accounts file (vault.dat) is damaged and there is no backup.`n`nStart over with a new master password? The damaged file is kept in the data folder.`n`nChoose No to close Wiz Launcher without changing anything." $true)) { return $false }
-            $kept = Move-VaultAside 'damaged'
-            return (New-Vault "Choose a new master password. (The damaged file was kept as $kept.)")
+            return (New-Vault 'Choose a new master password. The damaged file is kept in the data folder.' 'damaged')
         }
     }
 
@@ -1229,8 +1319,7 @@ function Initialize-Vault {
         if (-not $r) { return $false }
         if ($r.Forgot) {
             if (Confirm-YesNo "Your saved logins can't be opened without the master password - nobody can recover it.`n`nStart over with a new master password? You'll add your accounts again. The old file is kept in the data folder." $true) {
-                $kept = Move-VaultAside 'forgotten'
-                return (New-Vault "Choose a new master password. (Your old accounts file was kept as $kept.)")
+                if (New-Vault 'Choose a new master password. Your old accounts file is kept in the data folder. Cancel goes back without changing anything.' 'forgotten') { return $true }
             }
             continue
         }
@@ -1278,45 +1367,73 @@ function Backup-GameSettings {
     }
 }
 
+# The four values Wiz Launcher sets, with the pattern that finds each one. The window position is
+# only in config.xml.
+function Get-VideoPatterns([string]$file) {
+    $p = [ordered]@{
+        Resolution   = '(<Resolution TYPE="STR">)([^<]*)(</Resolution>)'
+        IsFullscreen = '(<IsFullscreen TYPE="INT">)(-?\d+)(</IsFullscreen>)'
+    }
+    if ($file -eq 'config.xml') {
+        $p.WindowedX = '(<WindowedX TYPE="INT">)(-?\d+)(</WindowedX>)'
+        $p.WindowedY = '(<WindowedY TYPE="INT">)(-?\d+)(</WindowedY>)'
+    }
+    return $p
+}
+
+# Changes those values in one settings file and leaves everything else in it alone. Keeps the
+# file's encoding and swaps the new file in whole. Returns the names that aren't in the file.
+function Edit-VideoFile([string]$path, $values) {
+    $missing = @()
+    $bytes = [IO.File]::ReadAllBytes($path)
+    $enc = if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { New-Object System.Text.UTF8Encoding($true) }
+           elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { New-Object System.Text.UnicodeEncoding($false, $true) }
+           else { New-Object System.Text.UTF8Encoding($false) }
+    $t = [IO.File]::ReadAllText($path)
+    $patterns = Get-VideoPatterns (Split-Path -Leaf $path)
+    foreach ($k in $patterns.Keys) {
+        if (-not $values.Contains($k)) { continue }
+        if (-not [regex]::IsMatch($t, $patterns[$k])) { $missing += $k; continue }
+        $t = [regex]::Replace($t, $patterns[$k], ('${1}' + ([string]$values[$k]).Replace('$', '$$') + '${3}'))
+    }
+    $tmp = "$path.wiztmp"
+    [IO.File]::WriteAllText($tmp, $t, $enc)
+    # ([NullString] because PowerShell turns a plain $null into '', which File.Replace refuses)
+    try { [IO.File]::Replace($tmp, $path, [NullString]::Value) } catch { [IO.File]::Copy($tmp, $path, $true); [IO.File]::Delete($tmp) }
+    return $missing
+}
+
 # Writes resolution, windowed mode and window position into config.xml / preferences.xml.
-# Keeps each file's encoding and swaps the new file in whole. Returns the names of settings
-# that weren't found (so the log can say so instead of claiming success).
+# Returns the names of settings that weren't found (so the log can say so instead of claiming success).
 function Set-GameVideo([int]$w, [int]$h, [int]$x, [int]$y) {
     Backup-GameSettings
     $missing = @()
     foreach ($n in $GameSettingFiles) {
         $path = Get-BinFile $n
         if (-not $path -or -not [IO.File]::Exists($path)) { continue }
-        $bytes = [IO.File]::ReadAllBytes($path)
-        $enc = if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { New-Object System.Text.UTF8Encoding($true) }
-               elseif ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { New-Object System.Text.UnicodeEncoding($false, $true) }
-               else { New-Object System.Text.UTF8Encoding($false) }
-        $t = [IO.File]::ReadAllText($path)
-        $edits = @(
-            @('Resolution',   '(<Resolution TYPE="STR">)[^<]*(</Resolution>)', "${w}x${h}"),
-            @('IsFullscreen', '(<IsFullscreen TYPE="INT">)-?\d+(</IsFullscreen>)', '0')
-        )
-        if ($n -eq 'config.xml') {
-            $edits += ,@('WindowedX', '(<WindowedX TYPE="INT">)-?\d+(</WindowedX>)', [string]$x)
-            $edits += ,@('WindowedY', '(<WindowedY TYPE="INT">)-?\d+(</WindowedY>)', [string]$y)
-        }
-        foreach ($e in $edits) {
-            if (-not [regex]::IsMatch($t, $e[1])) { if ($n -eq 'config.xml') { $missing += $e[0] }; continue }
-            $t = [regex]::Replace($t, $e[1], ('${1}' + $e[2] + '${2}'))
-        }
-        $tmp = "$path.wiztmp"
-        [IO.File]::WriteAllText($tmp, $t, $enc)
-        try { [IO.File]::Replace($tmp, $path, $null) } catch { [IO.File]::Copy($tmp, $path, $true); [IO.File]::Delete($tmp) }
+        $m = @(Edit-VideoFile $path ([ordered]@{ Resolution = "${w}x${h}"; IsFullscreen = '0'; WindowedX = [string]$x; WindowedY = [string]$y }))
+        if ($n -eq 'config.xml') { $missing += $m }
     }
     return $missing
 }
 
+# Puts back only the video values from the backup; other game options stay as they are now.
 function Restore-GameSettings {
     $done = 0
     foreach ($n in $GameSettingFiles) {
         $src = Join-Path $BackupDir $n
         $dst = Get-BinFile $n
-        if ($dst -and [IO.File]::Exists($src)) { [IO.File]::Copy($src, $dst, $true); $done++ }
+        if (-not $dst -or -not [IO.File]::Exists($src) -or -not [IO.File]::Exists($dst)) { continue }
+        $old = [IO.File]::ReadAllText($src)
+        $values = [ordered]@{}
+        $patterns = Get-VideoPatterns $n
+        foreach ($k in $patterns.Keys) {
+            $m = [regex]::Match($old, $patterns[$k])
+            if ($m.Success) { $values[$k] = $m.Groups[2].Value }
+        }
+        if ($values.Count -eq 0) { continue }
+        [void](Edit-VideoFile $dst $values)
+        $done++
     }
     return $done
 }
@@ -1427,12 +1544,24 @@ function Get-LabelFromTitle([string]$title) {
     if ($title -and $title.StartsWith($TitlePrefix)) { return $title.Substring($TitlePrefix.Length) }
     return $null
 }
-function Set-WindowLabel([IntPtr]$h, [string]$label) { [WizWin]::SetTitle($h, $TitlePrefix + $label) | Out-Null }
+# Which account a game window belongs to: its title, or (when the title couldn't be set yet, because
+# the game was still loading) the process Wiz Launcher started for that account.
+$script:PidLabels = @{}
+$script:LoginState = @{}       # account -> 'sent' or 'unfinished', for windows opened by this copy
+function Get-WindowLabel([IntPtr]$h) {
+    $l = Get-LabelFromTitle ([WizWin]::GetTitle($h))
+    if ($l) { return $l }
+    return $script:PidLabels[[WizWin]::GetPid($h)]
+}
+function Set-WindowLabel([IntPtr]$h, [string]$label) {
+    $script:PidLabels[[WizWin]::GetPid($h)] = $label
+    [WizWin]::SetTitle($h, $TitlePrefix + $label) | Out-Null
+}
 function Get-AccountIndex([string]$label) {
     for ($i = 0; $i -lt $script:Accounts.Count; $i++) { if ($script:Accounts[$i].Label -eq $label) { return $i } }
     return -1
 }
-function Get-OpenLabels { @([WizWin]::GetHandles() | ForEach-Object { Get-LabelFromTitle ([WizWin]::GetTitle($_)) } | Where-Object { $_ }) }
+function Get-OpenLabels { @([WizWin]::GetHandles() | ForEach-Object { Get-WindowLabel $_ } | Where-Object { $_ }) }
 
 function Get-FreeSlot($taken, [int]$cellCount) {
     for ($s = 0; $s -lt $cellCount; $s++) { if (-not $taken.ContainsKey($s)) { return $s } }
@@ -1447,13 +1576,18 @@ function Get-WindowSlots([int]$count = -1, [bool]$measure = $false) {
     $cells = @(Get-Cells $count $size)
     $taken = @{}
     $rest = @()
-    foreach ($h in $handles) {
-        $i = Get-AccountIndex (Get-LabelFromTitle ([WizWin]::GetTitle($h)))
-        if ($i -ge 0) {
-            $slot = $i % $cells.Count
-            if (-not $taken.ContainsKey($slot)) { $taken[$slot] = $h; continue }
+    # In account order, then by window handle. (Windows lists windows front to back, so going by that
+    # would swap two accounts that share a tile whenever another window was clicked.)
+    $order = @($handles | ForEach-Object {
+        $i = Get-AccountIndex (Get-WindowLabel $_)
+        [pscustomobject]@{ H = $_; I = $i; Sort = $(if ($i -ge 0) { $i } else { [int]::MaxValue }); N = $_.ToInt64() }
+    } | Sort-Object Sort, N)
+    foreach ($o in $order) {
+        if ($o.I -ge 0) {
+            $slot = $o.I % $cells.Count
+            if (-not $taken.ContainsKey($slot)) { $taken[$slot] = $o.H; continue }
         }
-        $rest += $h
+        $rest += $o.H
     }
     $pairs = New-Object System.Collections.ArrayList
     foreach ($k in $taken.Keys) { [void]$pairs.Add(@{ Handle = $taken[$k]; Cell = $cells[$k] }) }
@@ -1498,24 +1632,25 @@ function Invoke-Arrange([int]$count = -1) {
 }
 
 function Save-WindowLayout {
+    # Accounts that aren't open keep the position they had.
     $saved = @{}
+    foreach ($k in $script:S.SavedLayout.Keys) { $saved[$k] = $script:S.SavedLayout[$k] }
     $n = 0; $skipped = 0
     foreach ($h in [WizWin]::GetHandles()) {
-        $label = Get-LabelFromTitle ([WizWin]::GetTitle($h))
+        $label = Get-WindowLabel $h
         if (-not $label -or [WizWin]::IsIconic($h)) { $skipped++; continue }
         $r = [WizWin]::GetRect($h)
         $saved[$label] = @($r[0], $r[1], $r[2], $r[3], [int][WizWin]::IsBorderless($h)) -join ','
         $n++
     }
-    $script:S.SavedLayout = $saved
-    Save-Settings
+    if ($n -gt 0) { $script:S.SavedLayout = $saved; Save-Settings }
     return @{ Saved = $n; Skipped = $skipped }
 }
 
 function Restore-WindowLayout {
     $n = 0
     foreach ($h in [WizWin]::GetHandles()) {
-        $label = Get-LabelFromTitle ([WizWin]::GetTitle($h))
+        $label = Get-WindowLabel $h
         if (-not $label -or -not $script:S.SavedLayout.ContainsKey($label)) { continue }
         $p = $script:S.SavedLayout[$label] -split ','
         if ($p.Count -lt 5) { continue }
@@ -1526,6 +1661,39 @@ function Restore-WindowLayout {
         $n++
     }
     return $n
+}
+
+# ============================================================ hide the taskbar while playing
+# Uses Windows' own "automatically hide the taskbar" setting, so moving the mouse to the edge of the
+# screen still brings it up. The state from before is saved to settings.json first, so it's put back
+# the next time Wiz Launcher opens if it couldn't do that itself (a crash, a power cut).
+$script:TaskbarDone = $false       # already handled for the games that are open now
+# Returns $true when it changed something.
+function Start-TaskbarHide {
+    if ($Preview -or -not $script:S.HideTaskbar -or $script:TaskbarDone) { return }
+    $script:TaskbarDone = $true
+    if ($script:S.TaskbarBefore) { return }                    # still hidden from before
+    $now = [WizWin]::GetTaskbarState()
+    if ($now -band 1) { return }                               # auto-hide is already on: nothing to change or put back
+    $script:S.TaskbarBefore = [string]$now
+    Save-Settings
+    [WizWin]::SetTaskbarState($now -bor 1)
+    return $true
+}
+function Stop-TaskbarHide {
+    $script:TaskbarDone = $false
+    if ($Preview -or -not $script:S.TaskbarBefore) { return }
+    $old = 0
+    if (-not [int]::TryParse($script:S.TaskbarBefore, [ref]$old)) { $old = 2 }
+    [WizWin]::SetTaskbarState($old)
+    $script:S.TaskbarBefore = ''
+    Save-Settings
+}
+# Runs every few seconds: hides the taskbar when a game is open, puts it back when the last one closes.
+function Update-TaskbarHide {
+    if ($Preview -or $script:Busy) { return }
+    if ($script:S.HideTaskbar -and @([WizWin]::GetHandles()).Count -gt 0) { [void](Start-TaskbarHide) }
+    elseif ($script:TaskbarDone -or $script:S.TaskbarBefore) { Stop-TaskbarHide }
 }
 
 # ============================================================ game updates
@@ -1653,7 +1821,7 @@ function Invoke-GamePatch([string]$latest, $acct) {
         Write-Log "Steam hasn't installed the Wizard101 update ($latest) yet."
         return (Confirm-YesNo "Wizard101 has an update that Steam hasn't installed yet.`n`nLaunch anyway?`n`nYes: launch now (the game may refuse to log in until it's updated).`nNo: stop here. Open Steam, let it update Wizard101, then press Launch again." $true)
     }
-    $exe = Join-Path (Get-GameRoot) 'Wizard101.exe'
+    $exe = Join-GamePath (Get-GameRoot) 'Wizard101.exe'
     if (-not [IO.File]::Exists($exe)) { Write-Log "Could not find Wizard101.exe to install the update."; return $false }
 
     # The update can't install while the game is running.
@@ -1703,9 +1871,9 @@ function Invoke-GamePatch([string]$latest, $acct) {
                 # label the window so launching treats that account as already open.
                 $sw2 = [Diagnostics.Stopwatch]::StartNew()
                 while ($sw2.Elapsed.TotalSeconds -lt 15) {
-                    $h = @([WizWin]::GetHandles() | Where-Object { -not (Get-LabelFromTitle ([WizWin]::GetTitle($_))) }) | Select-Object -First 1
+                    $h = @([WizWin]::GetHandles() | Where-Object { -not (Get-WindowLabel $_) }) | Select-Object -First 1
                     if ($h) {
-                        if ($who) { Set-WindowLabel $h $who.Label; Write-Log "The official launcher opened the game for $($who.Label); keeping that window." }
+                        if ($who) { Set-WindowLabel $h $who.Label; $script:LoginState.Remove($who.Label); Write-Log "The official launcher opened the game for $($who.Label); keeping that window." }
                         else { Write-Log 'The official launcher opened a game window; it was left as it is.' }
                         break
                     }
@@ -1864,6 +2032,8 @@ function Start-WizInstance($acct, $cell) {
 
     # Find THIS client's window: same process id. If the process handed off to another one and
     # exited, fall back to "a new game window that wasn't there before".
+    if ($acct) { $script:PidLabels[$proc.Id] = $acct.Label; $script:LoginState[$acct.Label] = 'unfinished' }
+    else { $script:PidLabels.Remove($proc.Id) }       # (Windows can reuse a process id)
     $hwnd = $null
     $sw = [Diagnostics.Stopwatch]::StartNew()
     while (-not $hwnd -and $sw.Elapsed.TotalSeconds -lt $WindowWaitSec) {
@@ -1875,6 +2045,9 @@ function Start-WizInstance($acct, $cell) {
     if (-not $hwnd) { throw "$name - the game didn't open within $WindowWaitSec seconds. Try launching that account again." }
 
     if ($acct) {
+        # Linked to its account right away, so pressing Stop now can't lead to a second copy later.
+        Set-WindowLabel $hwnd $acct.Label
+        Update-AccountStatus
         Write-Log "$name - waiting $($script:S.LoginWaitSeconds) s for the login screen (don't click that game window yet)..."
         [WizWin]::EnableWindow($hwnd, $false) | Out-Null
         try {
@@ -1889,7 +2062,8 @@ function Start-WizInstance($acct, $cell) {
         } finally {
             if ([WizWin]::IsWindow($hwnd)) { [WizWin]::EnableWindow($hwnd, $true) | Out-Null }
         }
-        Set-WindowLabel $hwnd $acct.Label
+        Set-WindowLabel $hwnd $acct.Label      # again: the game can change its title while it loads
+        $script:LoginState[$acct.Label] = 'sent'
         Write-Log "$name - login sent."
     }
     if ($script:S.ArrangeAfterLaunch -and [WizWin]::IsWindow($hwnd)) {
@@ -1897,8 +2071,30 @@ function Start-WizInstance($acct, $cell) {
     }
 }
 
-# $accounts = accounts to launch; $quick = one Quick Launch window instead
-function Invoke-Launch([object[]]$accounts, [bool]$quick) {
+# Closes the game windows of these accounts (like clicking their X) and waits until they're gone.
+function Close-AccountWindows([object[]]$accounts) {
+    foreach ($a in $accounts) {
+        Write-Log "$($a.Label) - closing its game window..."
+        foreach ($h in @([WizWin]::GetHandles() | Where-Object { (Get-WindowLabel $_) -eq $a.Label })) { [WizWin]::CloseWindow($h) }
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        while ((Get-OpenLabels) -contains $a.Label -and $sw.Elapsed.TotalSeconds -lt 15) { Wait-UI 300 }
+        if ((Get-OpenLabels) -contains $a.Label) { Write-Log "$($a.Label) - its window didn't close. Close it yourself, then launch again." }
+        else { $script:LoginState.Remove($a.Label) }
+    }
+}
+
+# Right-click > Restart and log in again
+function Restart-Account($acct) {
+    if (-not $acct -or $script:Busy) { return }
+    if ((Get-OpenLabels) -contains $acct.Label) {
+        if (-not (Confirm-YesNo "Close $($acct.Label)'s game window, then start it and log in again?" $true)) { return }
+        Invoke-Launch @($acct) $false @($acct)
+    } else { Invoke-Launch @($acct) $false }
+}
+
+# $accounts = accounts to launch; $quick = one Quick Launch window instead;
+# $restart = accounts whose open window is closed first
+function Invoke-Launch([object[]]$accounts, [bool]$quick, [object[]]$restart = @()) {
     if ($Preview) { Write-Log 'Preview mode: launching is turned off.'; return }
     if (-not $script:S.BinPath) {
         Write-Log 'Wizard101 was not found. Set the game folder on the Settings tab.'
@@ -1907,7 +2103,14 @@ function Invoke-Launch([object[]]$accounts, [bool]$quick) {
         return
     }
     if (-not $quick -and $accounts.Count -eq 0) { Write-Log 'Tick at least one account first.'; return }
+    if (-not $quick -and $restart.Count -eq 0) {
+        $open = Get-OpenLabels
+        $half = @($accounts | Where-Object { $open -contains $_.Label -and $script:LoginState[$_.Label] -eq 'unfinished' })
+        if ($half.Count -gt 0 -and (Confirm-YesNo ("The login didn't finish for: {0}.`n`nClose and start again? Choose No if you logged in there yourself." -f (($half | ForEach-Object { $_.Label }) -join ', ')) $true)) { $restart = $half }
+    }
     Invoke-Busy {
+        if ($restart.Count -gt 0) { Close-AccountWindows $restart }
+        if (Start-TaskbarHide) { Wait-UI 500 }         # let Windows work out the new free screen area
         $todo = @($accounts | Where-Object { (Get-OpenLabels) -notcontains $_.Label })
         foreach ($a in $accounts) { if ($todo -notcontains $a) { Write-Log "$($a.Label) - already open, skipped." } }
         if (-not $quick -and $todo.Count -eq 0) {
@@ -2144,7 +2347,7 @@ function Move-AppFileNew([string]$path) {
     for ($try = 1; ; $try++) {
         try {
             if (-not [IO.File]::Exists($path)) { [IO.File]::Move($tmp, $path) }
-            elseif ($try -lt 4) { [IO.File]::Replace($tmp, $path, $null) }
+            elseif ($try -lt 4) { [IO.File]::Replace($tmp, $path, [NullString]::Value) }
             else { [IO.File]::Copy($tmp, $path, $true); [IO.File]::Delete($tmp) }    # drives that can't swap files
             return
         } catch {
@@ -2168,6 +2371,17 @@ function Get-InstallError($ex, [string]$dir, [bool]$nothingChanged, [string]$pre
     return ($what + $tail)
 }
 
+# Puts one file back as it was before the update. Returns $false if that didn't work.
+function Restore-AppFile($t, [string]$saved) {
+    try {
+        if (-not $t.Had) { [IO.File]::Delete($t.Path); return $true }
+        $good = [IO.File]::ReadAllBytes($saved)
+        if ([IO.File]::Exists($t.Path) -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($t.Path)) -ceq [Convert]::ToBase64String($good)) { return $true }
+        [IO.File]::WriteAllBytes($t.Path, $good)
+        return $true
+    } catch { return $false }
+}
+
 # Installs a checked update, keeping the current version in %APPDATA%\WizLauncher\update\previous.
 # Both new files are written first and only then swapped in; if a swap fails, the old files are
 # put back. Accounts and settings aren't touched.
@@ -2184,7 +2398,7 @@ function Install-AppUpdate($u) {
     )
     try {
         New-Item -ItemType Directory -Force -Path $prev | Out-Null
-        foreach ($t in $targets) { if ([IO.File]::Exists($t.Path)) { [IO.File]::Copy($t.Path, (Join-Path $prev $t.Name), $true) } }
+        foreach ($t in $targets) { $t.Had = [IO.File]::Exists($t.Path); if ($t.Had) { [IO.File]::Copy($t.Path, (Join-Path $prev $t.Name), $true) } }
         [IO.File]::WriteAllText((Join-Path $prev 'version.txt'), $AppVersion)
     } catch {
         throw "Wiz Launcher couldn't save a copy of the current version in $prev ($(([string](Get-InnerError $_.Exception).Message).TrimEnd('.'))). Nothing was changed."
@@ -2194,13 +2408,13 @@ function Install-AppUpdate($u) {
         foreach ($t in $targets) { try { [IO.File]::Delete("$($t.Path).new") } catch { } }
         throw (Get-InstallError $_.Exception $dir $true $prev)
     }
-    $done = New-Object System.Collections.ArrayList
     try {
-        foreach ($t in $targets) { Move-AppFileNew $t.Path; [void]$done.Add($t) }
+        foreach ($t in $targets) { Move-AppFileNew $t.Path }
     } catch {
         $err = $_.Exception
         $restored = $true
-        foreach ($t in $done) { try { [IO.File]::Copy((Join-Path $prev $t.Name), $t.Path, $true) } catch { $restored = $false } }
+        # Check every file, including the one that failed: it may be half-written.
+        foreach ($t in $targets) { if (-not (Restore-AppFile $t (Join-Path $prev $t.Name))) { $restored = $false } }
         foreach ($t in $targets) { try { [IO.File]::Delete("$($t.Path).new") } catch { } }
         throw (Get-InstallError $err $dir $restored $prev)
     }
@@ -2460,7 +2674,7 @@ function New-MainForm {
     $script:BtnGo = $bGo
     $bQuick = Add-Button $tLaunch 'Quick launch (no login)' 330 92 248 32
     $bArr = Add-Button $tLaunch 'Arrange windows' 330 132 248 32
-    Add-Note $tLaunch 'Double-click an account to launch just that one.' 330 176 248 | Out-Null
+    Add-Note $tLaunch 'Double-click an account to launch just that one. Right-click it to restart it and log in again.' 330 176 248 | Out-Null
     Set-Tip $bGo 'Starts every ticked account and logs it in. Checks for a Wizard101 update first.'
     Set-Tip $bQuick 'Opens one game window at the login screen, for you to type in yourself.'
     Set-Tip $bArr 'Puts every open game window back into its tile.'
@@ -2500,6 +2714,20 @@ function New-MainForm {
             if ($a) { Invoke-Launch @($a) $false }
         }) | Out-Null
     })
+    # Right-click (or the menu key) on an account
+    $menu = New-Object System.Windows.Forms.ContextMenuStrip
+    $miOne = $menu.Items.Add('Launch this account')
+    $miAgain = $menu.Items.Add('Restart and log in again...')
+    $script:MenuAgain = $miAgain; $script:MenuOne = $miOne
+    $menu.Add_Opening({
+        $a = Get-LaunchSelection
+        if (-not $a -or $script:Busy) { $_.Cancel = $true; return }
+        $isOpen = (Get-OpenLabels) -contains $a.Label
+        $script:MenuOne.Enabled = -not $isOpen; $script:MenuAgain.Enabled = $isOpen
+    })
+    $miOne.Add_Click({ $a = Get-LaunchSelection; if ($a) { Invoke-Launch @($a) $false } })
+    $miAgain.Add_Click({ Restart-Account (Get-LaunchSelection) })
+    $lv.ContextMenuStrip = $menu
     $bGo.Add_Click({
         if ($script:Busy) {
             if ($script:BusyCanStop -and -not $script:CancelRequested) { $script:CancelRequested = $true; Write-Log 'Stopping...' }
@@ -2585,52 +2813,45 @@ function New-MainForm {
     })
 
     # ---------------- Windows tab
-    $gGrid = Add-Group $tWin 'Grid' 14 8 564 244
+    $gGrid = Add-Group $tWin 'Grid' 14 8 564 266
     Add-Label $gGrid 'Layout:' 14 29 60 | Out-Null
     $cbLayout = Add-Combo $gGrid 76 26 110 $Layouts
     $cbLayout.SelectedItem = $script:S.Layout
     Add-Label $gGrid 'Monitor:' 210 29 60 | Out-Null
     $cbMon = Add-Combo $gGrid 274 26 274 $null
-    $screens = [System.Windows.Forms.Screen]::AllScreens
-    $selMon = 0
-    for ($i = 0; $i -lt $screens.Count; $i++) {
-        $s = $screens[$i]
-        [void]$cbMon.Items.Add(('{0}: {1}x{2}{3}' -f ($i + 1), $s.Bounds.Width, $s.Bounds.Height, $(if ($s.Primary) { ' (main)' } else { '' })))
-        if ($s.Primary -and -not $script:S.Monitor) { $selMon = $i }
-    }
-    for ($i = 0; $i -lt $screens.Count; $i++) { if ($screens[$i].DeviceName -eq $script:S.Monitor) { $selMon = $i } }
-    if ($selMon -eq 0 -and $script:S.Monitor) { for ($i = 0; $i -lt $screens.Count; $i++) { if ($screens[$i].Primary) { $selMon = $i } } }
-    $cbMon.SelectedIndex = $selMon
-    $script:CbLayout = $cbLayout; $script:CbMon = $cbMon; $script:Screens = $screens
+    $script:CbLayout = $cbLayout; $script:CbMon = $cbMon
+    Update-MonitorList
 
     $chkBorder = Add-Check $gGrid 'Borderless windows (no title bars)' 14 62 $script:S.Borderless
     $chkTask   = Add-Check $gGrid 'Use the whole screen, including the taskbar area' 14 86 $script:S.CoverTaskbar
     $chkRes    = Add-Check $gGrid 'Auto-resolution: set each game''s resolution to fit its tile' 14 110 $script:S.AutoResolution
     $chkArr    = Add-Check $gGrid 'Arrange windows automatically after launching' 14 134 $script:S.ArrangeAfterLaunch
     $chkPack   = Add-Check $gGrid 'Keep windows together (spare space goes to the screen edges)' 14 158 $script:S.PackWindows
+    $chkHide   = Add-Check $gGrid 'Hide the taskbar while playing' 14 182 $script:S.HideTaskbar
+    $script:ChkHide = $chkHide
+    Set-Tip $chkHide 'Turns on Windows'' own taskbar auto-hide while a game is open, on every monitor. Move the mouse to the edge of the screen to see the taskbar. Your setting is put back when the last game closes or when you close Wiz Launcher, so keep Wiz Launcher open while you play.'
     $script:ChkBorder = $chkBorder; $script:ChkTask = $chkTask; $script:ChkRes = $chkRes; $script:ChkArr = $chkArr; $script:ChkPack = $chkPack
     Set-Tip $chkPack 'The game only runs at fixed resolutions, so windows are usually a little smaller than their tile. This puts them edge to edge instead of leaving gaps between them. Press Arrange windows to apply it to windows that are already open.'
     Set-Tip $cbLayout 'Auto makes a tile for every saved account. Pick a fixed grid (for example 2x1) if you usually launch fewer.'
     Set-Tip $chkRes 'Applies when a window is launched. Already-open windows are only moved, never stretched, so the mouse stays lined up.'
-    $info = Add-Note $gGrid '' 14 188 536
+    $info = Add-Note $gGrid '' 14 212 536
     $script:GridInfo = $info
 
-    $bArr2 = Add-Button $tWin 'Arrange windows' 14 262 180 30
-    $bSave = Add-Button $tWin 'Save layout' 206 262 180 30
-    $bRest = Add-Button $tWin 'Restore layout' 398 262 180 30
+    $bArr2 = Add-Button $tWin 'Arrange windows' 14 282 180 30
+    $bSave = Add-Button $tWin 'Save layout' 206 282 180 30
+    $bRest = Add-Button $tWin 'Restore layout' 398 282 180 30
     Set-Tip $bSave 'Remembers where each game window that Wiz Launcher opened is, if you prefer to place them yourself.'
-    Add-Label $tWin 'Open game windows' 14 302 200 | Out-Null
+    Add-Label $tWin 'Open game windows' 14 320 200 | Out-Null
     $lbWin = New-Object System.Windows.Forms.ListBox
     $lbWin.IntegralHeight = $false
-    $lbWin.Location = New-Object System.Drawing.Point((Px 14), (Px 324))
-    $lbWin.Size = New-Object System.Drawing.Size((Px 448), (Px 116))
+    $lbWin.Location = New-Object System.Drawing.Point((Px 14), (Px 342))
+    $lbWin.Size = New-Object System.Drawing.Size((Px 448), (Px 98))
     $tWin.Controls.Add($lbWin)
     $script:LbWin = $lbWin
-    $bRef = Add-Button $tWin 'Refresh' 474 324 104 30
+    $bRef = Add-Button $tWin 'Refresh' 474 342 104 30
 
     $applyWin = {
         $script:S.Layout = [string]$script:CbLayout.SelectedItem
-        $script:S.Monitor = $script:Screens[$script:CbMon.SelectedIndex].DeviceName
         $script:S.Borderless = $script:ChkBorder.Checked
         $script:S.CoverTaskbar = $script:ChkTask.Checked
         $script:S.AutoResolution = $script:ChkRes.Checked
@@ -2640,13 +2861,26 @@ function New-MainForm {
         Update-GridInfo
     }
     $cbLayout.Add_SelectedIndexChanged($applyWin)
-    $cbMon.Add_SelectedIndexChanged($applyWin)
+    # Only picking a monitor changes the saved one. While the saved monitor is unplugged the box shows
+    # the main screen, but the choice is kept for when it's back.
+    $cbMon.Add_SelectedIndexChanged({
+        if ($script:FillingMonitors -or $script:CbMon.SelectedIndex -lt 0) { return }
+        $script:S.Monitor = $script:Screens[$script:CbMon.SelectedIndex].DeviceName
+        Save-Settings
+        Update-GridInfo
+    })
+    $chkHide.Add_CheckedChanged({
+        $script:S.HideTaskbar = $script:ChkHide.Checked
+        Save-Settings
+        $script:TaskbarDone = $false
+        Update-TaskbarHide
+    })
     foreach ($c in @($chkBorder, $chkTask, $chkRes, $chkArr, $chkPack)) { $c.Add_CheckedChanged($applyWin) }
 
     $bArr2.Add_Click({ $n = Invoke-Arrange; Update-WindowList; Write-Log $(if ($n) { "Arranged $n window(s)." } else { 'No Wizard101 windows are open.' }) })
     $bSave.Add_Click({
         $r = Save-WindowLayout
-        if ($r.Saved -eq 0) { Show-Info "No windows were saved. Wiz Launcher recognizes the windows it launched (their title shows the account's nickname), so launch them from here first." }
+        if ($r.Saved -eq 0) { Show-Info "No windows were saved, and any layout you saved before is unchanged. Wiz Launcher recognizes the windows it launched (their title shows the account's nickname), so launch them from here first." }
         else { Show-Info ("Saved the position of {0} window(s).{1}" -f $r.Saved, $(if ($r.Skipped) { " $($r.Skipped) window(s) that Wiz Launcher didn't open, or that were minimized, were skipped." } else { '' })) }
     })
     $bRest.Add_Click({
@@ -2654,7 +2888,7 @@ function New-MainForm {
         if ($n -eq 0) { Show-Info 'No windows were moved. Save a layout first, with the windows Wiz Launcher launched.' } else { Show-Info "Restored $n window(s)." }
     })
     $bRef.Add_Click({ Update-WindowList })
-    $tabs.Add_SelectedIndexChanged({ if ($this.SelectedTab -eq $script:TabWindows) { Update-WindowList; Update-GridInfo } })
+    $tabs.Add_SelectedIndexChanged({ if ($this.SelectedTab -eq $script:TabWindows) { Update-MonitorList; Update-WindowList; Update-GridInfo } })
 
     # ---------------- Settings tab
     $gBin = Add-Group $tSet 'Wizard101 game folder' 14 8 564 96
@@ -2697,7 +2931,7 @@ function New-MainForm {
     $bShortcut = Add-Button $gTools 'Create desktop shortcut' 14 52 172 30
     $bData     = Add-Button $gTools 'Open data folder' 196 52 172 30
     $bRestore  = Add-Button $gTools 'Undo game video changes' 378 52 172 30
-    Set-Tip $bRestore 'Puts back the game''s settings files exactly as they were before Wiz Launcher first changed them.'
+    Set-Tip $bRestore 'Puts back the resolution, windowed mode and window position the game had before Wiz Launcher first changed them. Other game options stay as they are.'
     Set-Tip $bData 'Your vault, settings, log and backups. Settings are saved automatically.'
 
     $updateBinState = {
@@ -2717,7 +2951,7 @@ function New-MainForm {
     })
     $tbBin.Add_TextChanged({
         $b = Resolve-WizBin $script:TbBin.Text
-        if ($b) { $script:S.BinPath = $b; Save-Settings; $script:UpdateCache = $null }
+        if ($b) { $script:S.BinPath = $b; $script:S.LastBinPath = ''; Save-Settings; $script:UpdateCache = $null }
         elseif (-not (Test-WizBin $script:S.BinPath)) { $script:S.BinPath = '' }
         & $script:UpdateBinState
         if ($b -and $b -ne $script:TbBin.Text) { $script:TbBin.Text = $b }
@@ -2738,6 +2972,7 @@ function New-MainForm {
     })
     $bData.Add_Click({ New-Item -ItemType Directory -Force -Path $DataDir | Out-Null; Start-Process explorer.exe $DataDir })
     $bRestore.Add_Click({
+        if ($Preview) { Show-Info 'Preview mode: nothing is changed.'; return }
         if (@([WizWin]::GetHandles()).Count -gt 0) { Show-Info 'Close all Wizard101 windows first - the game saves its settings when it closes and would undo this.'; return }
         try { $n = Restore-GameSettings } catch { Show-Error "Could not restore the game settings: $($_.Exception.Message)"; return }
         if ($n -eq 0) { Show-Info 'Nothing to undo: Wiz Launcher has not changed the game settings yet.'; return }
@@ -2766,7 +3001,7 @@ function New-MainForm {
     # ---------------- startup and closing
     $timer = New-Object System.Windows.Forms.Timer
     $timer.Interval = 3000
-    $timer.Add_Tick({ if (-not $script:MainForm.IsDisposed -and $script:MainForm.Visible) { Update-AccountStatus } })
+    $timer.Add_Tick({ if (-not $script:MainForm.IsDisposed -and $script:MainForm.Visible) { Update-AccountStatus; Update-TaskbarHide } })
     $script:StatusTimer = $timer
 
     $form.Add_Shown({
@@ -2842,6 +3077,7 @@ function New-MainForm {
             return
         }
         try { $script:StatusTimer.Stop() } catch { }
+        try { Stop-TaskbarHide } catch { }
         try { Save-MainWindowPosition } catch { }
     })
 
@@ -2860,6 +3096,11 @@ function Set-AllChecked([bool]$on) {
 function Get-SelectedAccount {
     if ($script:Lb.SelectedIndices.Count -eq 0) { return -1 }
     return [int]$script:Lb.SelectedIndices[0]
+}
+# The account highlighted on the Launch tab, or $null
+function Get-LaunchSelection {
+    if ($script:Lv.SelectedIndices.Count -eq 0) { return $null }
+    return $script:Accounts[[int]$script:Lv.SelectedIndices[0]]
 }
 function Select-Account([int]$i) {
     if ($i -lt 0 -or $i -ge $script:Lb.Items.Count) { return }
@@ -2885,7 +3126,8 @@ function Move-Account([int]$delta) {
 function Rename-AccountRefs([string]$old, [string]$new) {
     $script:S.Checked = @($script:S.Checked | ForEach-Object { if ($_ -eq $old) { $new } else { $_ } })
     if ($script:S.SavedLayout.ContainsKey($old)) { $v = $script:S.SavedLayout[$old]; $script:S.SavedLayout.Remove($old); $script:S.SavedLayout[$new] = $v }
-    foreach ($h in [WizWin]::GetHandles()) { if ((Get-LabelFromTitle ([WizWin]::GetTitle($h))) -eq $old) { Set-WindowLabel $h $new } }
+    foreach ($h in [WizWin]::GetHandles()) { if ((Get-WindowLabel $h) -eq $old) { Set-WindowLabel $h $new } }
+    if ($script:LoginState.ContainsKey($old)) { $script:LoginState[$new] = $script:LoginState[$old]; $script:LoginState.Remove($old) }
     Save-Settings
 }
 
@@ -2911,7 +3153,17 @@ function Update-AccountList {
     Update-GridInfo
 }
 
-# "Running" next to accounts whose game window is open, plus the header line.
+# What the Status column says about an account whose game window is open. Wiz Launcher can't see
+# whether the game accepted a login, so it only says what it did itself.
+function Get-StatusText([string]$label) {
+    switch ($script:LoginState[$label]) {
+        'sent' { 'Login sent' }
+        'unfinished' { if ($script:Busy) { 'Logging in...' } else { 'Login not sent' } }
+        default { 'Open' }
+    }
+}
+
+# Status next to accounts whose game window is open, plus the header line.
 function Update-AccountStatus {
     if (-not $script:Lv -or $script:Lv.IsDisposed) { return }
     $open = Get-OpenLabels
@@ -2919,8 +3171,11 @@ function Update-AccountStatus {
     foreach ($it in $script:Lv.Items) {
         $isOpen = $open -contains $script:Accounts[$it.Index].Label
         if ($isOpen) { $running++ }
-        $txt = if ($isOpen) { 'Running' } else { '' }
-        if ($it.SubItems[1].Text -ne $txt) { $it.SubItems[1].Text = $txt; $it.SubItems[1].ForeColor = $script:Good }
+        $txt = if ($isOpen) { Get-StatusText $script:Accounts[$it.Index].Label } else { '' }
+        if ($it.SubItems[1].Text -ne $txt) {
+            $it.SubItems[1].Text = $txt
+            $it.SubItems[1].ForeColor = if ($txt -eq 'Login not sent') { $script:Bad } else { $script:Good }
+        }
     }
     $script:RunningCount = $running
     Update-HeaderStatus $null
@@ -2937,10 +3192,25 @@ function Update-HeaderStatus($st) {
             else { 'Wizard101 update available' }
     }
     $parts = @(('{0} account{1}' -f $script:Accounts.Count, $(if ($script:Accounts.Count -eq 1) { '' } else { 's' })))
-    if ($script:RunningCount) { $parts += "$($script:RunningCount) running" }
+    if ($script:RunningCount) { $parts += "$($script:RunningCount) open" }
     if ($script:GameState) { $parts += $script:GameState }
     if ($script:AppUpdateState) { $parts += $script:AppUpdateState }
     $script:HeaderSub.Text = $parts -join '  |  '
+}
+
+# Fills the Monitor box with the screens connected right now and shows the one the grid uses.
+function Update-MonitorList {
+    $script:FillingMonitors = $true
+    try {
+        $script:Screens = @([System.Windows.Forms.Screen]::AllScreens)
+        $use = (Get-TargetScreen).DeviceName
+        $script:CbMon.Items.Clear()
+        for ($i = 0; $i -lt $script:Screens.Count; $i++) {
+            $s = $script:Screens[$i]
+            [void]$script:CbMon.Items.Add(('{0}: {1}x{2}{3}' -f ($i + 1), $s.Bounds.Width, $s.Bounds.Height, $(if ($s.Primary) { ' (main)' } else { '' })))
+            if ($s.DeviceName -eq $use) { $script:CbMon.SelectedIndex = $i }
+        }
+    } finally { $script:FillingMonitors = $false }
 }
 
 function Update-WindowList {
@@ -2948,7 +3218,7 @@ function Update-WindowList {
     foreach ($h in [WizWin]::GetHandles()) {
         $r = [WizWin]::GetRect($h); $c = [WizWin]::GetClientSize($h)
         $title = [WizWin]::GetTitle($h)
-        if (-not (Get-LabelFromTitle $title)) { $title = "$title (not launched by Wiz Launcher)" }
+        if (-not (Get-WindowLabel $h)) { $title = "$title (not launched by Wiz Launcher)" }
         [void]$script:LbWin.Items.Add(('{0}  -  game {1}x{2} at ({3}, {4}){5}' -f $title, $c[0], $c[1], $r[0], $r[1], $(if ([WizWin]::IsBorderless($h)) { ', borderless' } else { '' })))
     }
     if ($script:LbWin.Items.Count -eq 0) { [void]$script:LbWin.Items.Add('(no Wizard101 windows open)') }

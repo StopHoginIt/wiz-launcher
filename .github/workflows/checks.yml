@@ -12,3 +12,17 @@ jobs:
       - name: Release checks (Windows PowerShell 5.1)
         shell: powershell
         run: .\tests\check.ps1
+      - name: Behavior tests (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tests\behavior.ps1
+      - name: Open the app and take screenshots (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tests\smoke.ps1 -Out shots
+      - name: Keep the screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: shots
+          if-no-files-found: ignore
+          retention-days: 14

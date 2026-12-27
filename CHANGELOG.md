@@ -2,6 +2,20 @@
 
 The version is shown in Wiz Launcher's window title.
 
+## 0.4.2 - 2026-12-27
+
+- **Hide the taskbar while playing** (new, off by default, on the Windows tab). Your own taskbar setting comes back when the last game closes.
+- Wiz Launcher opens even if the game's drive is unplugged, and finds the game again when it's back.
+- If your accounts or settings file is missing or damaged, the backup is used instead of starting from scratch.
+- "Forgot it?" changes nothing until you've chosen a new password.
+- Pressing Stop during a login no longer leads to the same account opening twice. Right-click an account to restart it and log in again.
+- Status now says "Login sent", because Wiz Launcher can't see whether the game accepted the login.
+- Save layout keeps the positions of accounts that aren't open.
+- The Monitor box no longer switches to another screen by itself.
+- Arrange windows no longer swaps windows on small grids.
+- Undo game video changes leaves your other game options alone.
+- If an update can't be installed, your current version is always put back complete.
+
 ## 0.4.1 - 2026-12-25
 
 - Safer updates: a new version is installed only if it will start on your PC, and if it still doesn't start, Wiz Launcher goes back to your previous version by itself.
