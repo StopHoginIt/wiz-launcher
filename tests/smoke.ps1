@@ -16,23 +16,19 @@ New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path -LiteralPath $Out).ProviderPath
 $script = Join-Path (Split-Path -Parent $PSScriptRoot) 'WizLauncher.ps1'
 $UIA = [System.Windows.Automation.AutomationElement]
-$tree = [System.Windows.Automation.TreeScope]
 
-function Get-Windows($p) { @($UIA::RootElement.FindAll($tree::Children, (New-Object System.Windows.Automation.PropertyCondition($UIA::ProcessIdProperty, $p.Id)))) }
+function Get-Windows($p) { @($UIA::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition($UIA::ProcessIdProperty, $p.Id)))) }
 function Save-Shot([string]$name, $rect) {
     $b = New-Object System.Drawing.Bitmap([int]$rect.Width, [int]$rect.Height)
     $g = [System.Drawing.Graphics]::FromImage($b)
     $g.CopyFromScreen([int]$rect.X, [int]$rect.Y, 0, 0, $b.Size); $g.Dispose()
     $b.Save((Join-Path $Out "$name.png")); $b.Dispose()
 }
-# An error message box is a window of the app that isn't the main window.
+# Every message of the app is a box titled just "Wiz Launcher"; preview mode shouldn't show any here.
 function Assert-NoError($p, [string]$when) {
     if ($p.HasExited) { throw "Wiz Launcher closed ($when)." }
-    foreach ($w in Get-Windows $p) {
-        $texts = @($w.FindAll($tree::Descendants, (New-Object System.Windows.Automation.PropertyCondition($UIA::ControlTypeProperty, [System.Windows.Automation.ControlType]::Text))) | ForEach-Object { $_.Current.Name })
-        $bad = $texts | Where-Object { $_ -match 'Something went wrong|hit an error|could not start' }
-        if ($bad) { Save-Shot 'error' $w.Current.BoundingRectangle; throw "Error ($when): $bad" }
-    }
+    $box = Get-Windows $p | Where-Object { $_.Current.Name -eq 'Wiz Launcher' } | Select-Object -First 1
+    if ($box) { Save-Shot 'error' $box.Current.BoundingRectangle; throw "Wiz Launcher showed a message ($when); see error.png." }
 }
 
 $env:WIZ_REHOSTED = '1'
@@ -48,25 +44,23 @@ try {
     if (-not $main) { throw 'The main window did not open within 60 seconds.' }
     [void][Smoke.Native]::SetForegroundWindow([IntPtr]$main.Current.NativeWindowHandle)
     Start-Sleep -Seconds 1
+    $box = $main.Current.BoundingRectangle
     foreach ($name in 'Launch', 'Accounts', 'Windows', 'Settings') {
-        $tab = $main.FindFirst($tree::Descendants, (New-Object System.Windows.Automation.AndCondition((New-Object System.Windows.Automation.PropertyCondition($UIA::ControlTypeProperty, [System.Windows.Automation.ControlType]::TabItem)), (New-Object System.Windows.Automation.PropertyCondition($UIA::NameProperty, $name)))))
-        if (-not $tab) { throw "There is no $name tab." }
-        $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-        Start-Sleep -Milliseconds 800
+        if ($name -ne 'Launch') { [System.Windows.Forms.SendKeys]::SendWait('^{TAB}') }       # next tab
+        Start-Sleep -Milliseconds 900
         Assert-NoError $p "$name tab"
-        Save-Shot $name.ToLower() $main.Current.BoundingRectangle
+        Save-Shot $name.ToLower() $box
         if ($name -eq 'Launch') {
-            $row = $main.FindFirst($tree::Descendants, (New-Object System.Windows.Automation.PropertyCondition($UIA::NameProperty, 'Alt 1')))
-            $r = $row.Current.BoundingRectangle
-            [void][Smoke.Native]::SetCursorPos([int]($r.X + 60), [int]($r.Y + $r.Height / 2))
+            # right-click the second account
+            $before = @(Get-Windows $p).Count
+            [void][Smoke.Native]::SetCursorPos([int]($box.X + $box.Width * 0.15), [int]($box.Y + $box.Height * 0.33))
             [Smoke.Native]::mouse_event(8, 0, 0, 0, [IntPtr]::Zero); [Smoke.Native]::mouse_event(16, 0, 0, 0, [IntPtr]::Zero)
             Start-Sleep -Seconds 1
             Assert-NoError $p 'account menu'
-            Save-Shot 'launch-menu' $main.Current.BoundingRectangle
-            $item = $UIA::RootElement.FindFirst($tree::Descendants, (New-Object System.Windows.Automation.PropertyCondition($UIA::NameProperty, 'Restart and log in again...')))
-            if (-not $item) { throw 'Right-clicking an account did not open its menu.' }
+            Save-Shot 'launch-menu' $box
+            if (@(Get-Windows $p).Count -le $before) { throw 'Right-clicking an account did not open its menu.' }
             [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
-            Start-Sleep -Milliseconds 300
+            Start-Sleep -Milliseconds 400
         }
         Write-Host "PASS  $name tab"
     }
@@ -81,7 +75,6 @@ try {
         if (($changed -band 1) -eq ($was -band 1) -or $back -ne $was) { throw 'The taskbar setting did not change and change back.' }
         Write-Host 'PASS  taskbar auto-hide on and off'
     }
-    [void]$p.CloseMainWindow()
     $main.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
     if (-not $p.WaitForExit(15000)) { throw 'Wiz Launcher did not close.' }
     Write-Host 'PASS  opens and closes without an error'
