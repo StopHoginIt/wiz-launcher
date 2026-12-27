@@ -2,6 +2,28 @@
 
 The version is shown in Wiz Launcher's window title.
 
+## 0.5.0 - 2026-12-27
+
+A new look, a taskbar option and 11 fixes.
+
+**New**
+- Live status for every account, and "Try again" for any that fail.
+- A small progress strip with a Stop button stays above the games while they launch.
+- The Windows tab shows a picture of your grid and which account goes where.
+- **Hide the taskbar while playing** (Windows tab, off by default). Your own setting comes back when the last game closes.
+- Right-click an account to restart it and log in again.
+- Clearer names, Alt shortcuts, and a gold link when an update is ready.
+
+**Fixed**
+- Opens even if the game's drive is unplugged.
+- A missing or damaged accounts or settings file uses the backup instead of starting from scratch.
+- "Forgot it?" changes nothing until you've chosen a new password.
+- Stop during a login no longer leads to the same account opening twice.
+- Saving positions keeps those of accounts that aren't open.
+- The Monitor box and Arrange no longer move windows around by themselves.
+- Undo game video changes leaves other game options alone.
+- A failed update always puts your current version back complete.
+
 ## 0.4.1 - 2026-12-25
 
 - Safer updates: a new version is installed only if it will start on your PC, and if it still doesn't start, Wiz Launcher goes back to your previous version by itself.
