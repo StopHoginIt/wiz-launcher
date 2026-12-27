@@ -4,20 +4,39 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tests\smoke.ps1 -Out shots
 param([string]$Out = 'shots')
 $ErrorActionPreference = 'Stop'
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 Add-Type -Namespace Smoke -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
 [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, IntPtr e);
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
 [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+[DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint m, IntPtr w, IntPtr l);
+[DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr h, int[] r);
+[DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(IntPtr h, System.Text.StringBuilder s, int n);
+private delegate bool Cb(IntPtr h, IntPtr l);
+[DllImport("user32.dll")] private static extern bool EnumWindows(Cb cb, IntPtr l);
+public class Win { public IntPtr Handle; public string Title; public int X, Y, Width, Height; }
+public static System.Collections.Generic.List<Win> Windows(int pid) {
+    var list = new System.Collections.Generic.List<Win>();
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+        int p; GetWindowThreadProcessId(h, out p);
+        if (p != pid || !IsWindowVisible(h)) return true;
+        var t = new System.Text.StringBuilder(256); GetWindowTextW(h, t, 256);
+        int[] r = new int[4]; GetWindowRect(h, r);
+        list.Add(new Win { Handle = h, Title = t.ToString(), X = r[0], Y = r[1], Width = r[2] - r[0], Height = r[3] - r[1] });
+        return true;
+    }, IntPtr.Zero);
+    return list;
+}
 '@
 [void][Smoke.Native]::SetProcessDPIAware()
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path -LiteralPath $Out).ProviderPath
 $script = Join-Path (Split-Path -Parent $PSScriptRoot) 'WizLauncher.ps1'
-$UIA = [System.Windows.Automation.AutomationElement]
 
-function Get-Windows($p) { @($UIA::RootElement.FindAll([System.Windows.Automation.TreeScope]::Children, (New-Object System.Windows.Automation.PropertyCondition($UIA::ProcessIdProperty, $p.Id)))) }
+function Get-Windows($p) { @([Smoke.Native]::Windows($p.Id)) }
 function Save-Shot([string]$name, $rect) {
     $b = New-Object System.Drawing.Bitmap([int]$rect.Width, [int]$rect.Height)
     $g = [System.Drawing.Graphics]::FromImage($b)
@@ -27,8 +46,8 @@ function Save-Shot([string]$name, $rect) {
 # Every message of the app is a box titled just "Wiz Launcher"; preview mode shouldn't show any here.
 function Assert-NoError($p, [string]$when) {
     if ($p.HasExited) { throw "Wiz Launcher closed ($when)." }
-    $box = Get-Windows $p | Where-Object { $_.Current.Name -eq 'Wiz Launcher' } | Select-Object -First 1
-    if ($box) { Save-Shot 'error' $box.Current.BoundingRectangle; throw "Wiz Launcher showed a message ($when); see error.png." }
+    $box = Get-Windows $p | Where-Object { $_.Title -eq 'Wiz Launcher' } | Select-Object -First 1
+    if ($box) { Save-Shot 'error' $box; throw "Wiz Launcher showed a message ($when); see error.png." }
 }
 
 $env:WIZ_REHOSTED = '1'
@@ -39,12 +58,12 @@ try {
     while (-not $main -and $sw.Elapsed.TotalSeconds -lt 60) {
         Start-Sleep -Milliseconds 500
         Assert-NoError $p 'starting'
-        $main = Get-Windows $p | Where-Object { $_.Current.Name -match '^Wiz Launcher \d' } | Select-Object -First 1
+        $main = Get-Windows $p | Where-Object { $_.Title -match '^Wiz Launcher \d' } | Select-Object -First 1
     }
     if (-not $main) { throw 'The main window did not open within 60 seconds.' }
-    [void][Smoke.Native]::SetForegroundWindow([IntPtr]$main.Current.NativeWindowHandle)
+    [void][Smoke.Native]::SetForegroundWindow($main.Handle)
     Start-Sleep -Seconds 1
-    $box = $main.Current.BoundingRectangle
+    $box = $main
     foreach ($name in 'Launch', 'Accounts', 'Windows', 'Settings') {
         if ($name -ne 'Launch') { [System.Windows.Forms.SendKeys]::SendWait('^{TAB}') }       # next tab
         Start-Sleep -Milliseconds 900
@@ -58,7 +77,7 @@ try {
             Start-Sleep -Seconds 1
             Assert-NoError $p 'account menu'
             Save-Shot 'launch-menu' $box
-            if (@(Get-Windows $p).Count -le $before) { throw 'Right-clicking an account did not open its menu.' }
+            if (@(Get-Windows $p).Count -le $before) { throw "Right-clicking an account did not open its menu. Windows: $((Get-Windows $p | ForEach-Object { '[{0}] {1},{2} {3}x{4}' -f $_.Title, $_.X, $_.Y, $_.Width, $_.Height }) -join '; ')" }
             [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
             Start-Sleep -Milliseconds 400
         }
@@ -75,7 +94,7 @@ try {
         if (($changed -band 1) -eq ($was -band 1) -or $back -ne $was) { throw 'The taskbar setting did not change and change back.' }
         Write-Host 'PASS  taskbar auto-hide on and off'
     }
-    $main.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close()
+    [void][Smoke.Native]::PostMessageW($main.Handle, 0x10, [IntPtr]::Zero, [IntPtr]::Zero)       # WM_CLOSE
     if (-not $p.WaitForExit(15000)) { throw 'Wiz Launcher did not close.' }
     Write-Host 'PASS  opens and closes without an error'
 } finally { if (-not $p.HasExited) { $p.Kill() } }
