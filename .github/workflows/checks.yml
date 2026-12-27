@@ -18,6 +18,9 @@ jobs:
       - name: Open the app and take screenshots (Windows PowerShell 5.1)
         shell: powershell
         run: .\tests\smoke.ps1 -Out shots
+      - name: Launch two stand-in games (Windows PowerShell 5.1)
+        shell: powershell
+        run: .\tests\launch.ps1 -Out shots
       - name: Keep the screenshots
         if: always()
         uses: actions/upload-artifact@v4

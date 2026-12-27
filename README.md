@@ -177,7 +177,7 @@ Wiz Launcher is open source. Bug reports and pull requests are welcome (see [Rep
 - Nothing that could look like cheating: no reading or changing game memory, no injecting, no automating gameplay. Only the login keystrokes and moving windows.
 - Never put usernames, passwords or email addresses in code, issues or commits.
 - If you change the C# block, keep it C# 5 and raise `$WizApiVersion` and `WizWin.ApiVersion` together.
-- `tests/check.ps1`, `tests/behavior.ps1` and `tests/smoke.ps1` must pass. GitHub runs them on Windows PowerShell 5.1 for every pull request.
+- `tests/check.ps1`, `tests/behavior.ps1`, `tests/smoke.ps1` and `tests/launch.ps1` must pass. GitHub runs them on Windows PowerShell 5.1 for every pull request.
 - Releasing (maintainer): raise `$AppVersion` and add a section at the top of `CHANGELOG.md`. Everything merged into `main` with a higher version is offered to every user by the built-in updater.
 
 ## License
