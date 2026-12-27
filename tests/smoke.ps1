@@ -86,7 +86,7 @@ try {
     # Only on GitHub's throwaway machine: does Windows accept the taskbar setting, and take it back?
     if ($env:GITHUB_ACTIONS) {
         $cs = [regex]::Match([IO.File]::ReadAllText($script), "(?s)Add-Type -TypeDefinition @'\r?\n(.*?)\r?\n'@").Groups[1].Value
-        Add-Type -TypeDefinition $cs -ReferencedAssemblies 'System.Core' -IgnoreWarnings
+        Add-Type -TypeDefinition $cs -ReferencedAssemblies 'System.Core', 'System.Windows.Forms', 'System.Drawing' -IgnoreWarnings
         $was = [WizWin]::GetTaskbarState()
         [WizWin]::SetTaskbarState($was -bxor 1); Start-Sleep -Seconds 2; $changed = [WizWin]::GetTaskbarState()
         [WizWin]::SetTaskbarState($was); Start-Sleep -Seconds 2; $back = [WizWin]::GetTaskbarState()

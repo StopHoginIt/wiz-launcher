@@ -42,13 +42,15 @@ public static class WizWin {
     public static void SetTaskbarState(int s) { Taskbar = s; TaskbarSets++; }
 }
 '@
+# (PowerShell 7 on Linux has no window library, so the progress strip's class is left out)
+$cs = [regex]::Replace($cs, '(?s)public class WizStrip.*$', '')
 if ($PSVersionTable.PSEdition -eq 'Core') { Add-Type -TypeDefinition ($cs + "`n" + $fake) -IgnoreWarnings }
 else { Add-Type -TypeDefinition ($cs + "`n" + $fake) -ReferencedAssemblies 'System.Core' -IgnoreWarnings }
 
 # Constants and default settings, taken from the script itself.
 foreach ($st in $ast.EndBlock.Statements) {
     if ($st -isnot [System.Management.Automation.Language.AssignmentStatementAst]) { continue }
-    if ($st.Left.Extent.Text -match '^\$(TitlePrefix|GameSettingFiles|Layouts|FallbackResolutions|WindowWaitSec|LoginServer|LoginPort|script:Defaults|script:PidLabels|script:LoginState|script:TaskbarDone)$') { . ([scriptblock]::Create($st.Extent.Text)) }
+    if ($st.Left.Extent.Text -match '^\$(TitlePrefix|GameSettingFiles|Layouts|FallbackResolutions|WindowWaitSec|LoginServer|LoginPort|script:Defaults|script:PidLabels|script:LoginState|script:TaskbarDone|script:Stage)$') { . ([scriptblock]::Create($st.Extent.Text)) }
 }
 # Things that need a real window
 function Px([int]$v) { $v }
@@ -79,7 +81,7 @@ function Reset {
     $script:S.SavedLayout = @{}; $script:S.CheckGameUpdates = $false; $script:S.BinPath = $script:Bin
     $script:Log = New-Object System.Collections.ArrayList; $script:Asked = New-Object System.Collections.ArrayList; $script:Dialogs = New-Object System.Collections.ArrayList
     $script:StartupNotes = New-Object System.Collections.ArrayList; $script:Accounts = New-Object System.Collections.ArrayList
-    $script:Master = $null; $script:PidLabels = @{}; $script:LoginState = @{}; $script:TaskbarDone = $false; $script:Busy = $false
+    $script:Master = $null; $script:PidLabels = @{}; $script:LoginState = @{}; $script:Stage = @{}; $script:TaskbarDone = $false; $script:Busy = $false
     $script:StopAt = 0; $script:YesNo = $false; $script:YesNoCancel = 'Cancel'; $script:NextPid = 100; $script:MainForm = [pscustomobject]@{ Handle = [IntPtr]::Zero }
     [WizWin]::Reset(); [WizVault]::Forget()
 }
@@ -154,6 +156,8 @@ try {
     Reset; Add-Accounts 1; $script:S.AutoResolution = $false; [WizWin]::TypingWorks = $false
     Invoke-Launch @($Accounts[0]) $false
     Check 'typing failed: says so' ((Get-StatusText 'A1') -eq 'Login not sent' -and ($script:Log -join ' ') -match "Didn't start: A1")
+
+    Check 'typing failed: the account can be tried again' ($script:RetryAccounts.Count -eq 1 -and $script:RetryAccounts[0].Label -eq 'A1')
 
     # ---- 5: save layout
     Reset; $script:S.SavedLayout = @{ A1 = '1,1,800,600,1'; A2 = '2,2,800,600,1' }

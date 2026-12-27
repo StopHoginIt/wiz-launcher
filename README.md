@@ -42,11 +42,11 @@ If Windows asks "Do you want to run this file?" or says "Windows protected your 
 
 ## Everyday use
 
-- **Launch + log in** starts every ticked account and logs it in. Leave those game windows alone while it types. While it's working the button turns into **Stop**.
-- **Double-click** an account to launch just that one.
-- **Quick launch (no login)** opens one game window at the login screen, for you to type in yourself.
+- The big **Launch** button starts every ticked account and logs it in. Leave those game windows alone while it types. While it's working the button turns into **Stop**, and a small strip above the games shows the progress with its own Stop button.
+- **Double-click** an account to launch just that one, or highlight it and press **Launch selected only**.
+- **Open game without login** opens one game window at the login screen, for you to type in yourself.
 - **Arrange windows** puts every open game window back into its tile.
-- The **Status** column shows which accounts are open and whether their login was typed (**Login sent**). Wiz Launcher can't see whether the game accepted it. Accounts that are already open are skipped.
+- The **Status** column shows what each account is doing, and whether its login was typed (**Login sent**). Wiz Launcher can't see whether the game accepted it. Accounts that are already open are skipped.
 - **Login went wrong?** Right-click the account → **Restart and log in again**. It closes that game window and starts it fresh.
 - Want it fully hands-off? Tick **Unlock automatically** and **Launch the ticked accounts as soon as Wiz Launcher opens** on the Settings tab. Then one double-click on the shortcut gets everyone logged in and tiled.
 
@@ -56,17 +56,17 @@ If Windows asks "Do you want to run this file?" or says "Windows protected your 
 |---|---|---|
 | Layout | **Auto** makes a tile for every saved account. Pick 2x1, 2x2 and so on to set the grid yourself (handy if you usually launch fewer accounts than you've saved). | Auto |
 | Monitor | Which screen the grid goes on | Main screen |
-| Borderless windows | Removes title bars so the tiles fit edge to edge | On |
-| Use the whole screen, including the taskbar area | Tiles cover the taskbar too | On |
-| Auto-resolution | Sets each game's resolution to fit its tile when it launches | On |
-| Arrange windows automatically after launching | Tiles the windows when launching finishes | On |
-| Keep windows together | Puts the windows edge to edge and leaves the spare space at the screen edges (see below) | On |
+| Hide window title bars | Removes title bars so the tiles fit edge to edge | On |
+| Cover the taskbar | Tiles cover the taskbar too | On |
+| Set game resolution to fit | Sets each game's resolution to fit its tile when it launches | On |
+| Arrange after launching | Tiles the windows when launching finishes | On |
+| Keep windows edge to edge | Puts the windows edge to edge and leaves the spare space at the screen edges (see below) | On |
 | Hide the taskbar while playing | Turns on Windows' own taskbar auto-hide, on every monitor, while a game is open. Move the mouse to the screen edge to see the taskbar. Your setting is put back when the last game closes or when you close Wiz Launcher, so keep Wiz Launcher open while you play. | Off |
 
-The line under the settings shows the tile size and the resolution that will be used, and warns you if windows would overlap.
+The picture shows your monitor with every game window where it will go, true to scale. A green dot means that account is open. The line under it says which game resolution will be used and whether windows will overlap.
 
-**Why windows don't fill their tile exactly:** Wizard101 only runs at fixed resolutions (the list is in the game's `Bin\Capabilities.log`: 1280x720, 1366x768, 1920x1080 and so on). Wiz Launcher picks the largest one that fits each tile and never stretches a window, because a stretched game window makes mouse clicks land in the wrong place. For example, on a 2880x1620 laptop screen a 2x2 grid has 1440x810 tiles, so the games run at 1366x768. With **Keep windows together** on, the four windows touch and the leftover space becomes a thin border around the outside; with it off, each window is centered in its tile and the gaps end up between the windows. To make the windows bigger, use fewer tiles (for example 2x1), turn on **Use the whole screen, including the taskbar area**, or keep **Borderless windows** on.
-**Save layout / Restore layout** remember where each window was, if you'd rather place them by hand. Accounts that aren't open when you save keep the position they had.
+**Why windows don't fill their tile exactly:** Wizard101 only runs at fixed resolutions (the list is in the game's `Bin\Capabilities.log`: 1280x720, 1366x768, 1920x1080 and so on). Wiz Launcher picks the largest one that fits each tile and never stretches a window, because a stretched game window makes mouse clicks land in the wrong place. For example, on a 2880x1620 laptop screen a 2x2 grid has 1440x810 tiles, so the games run at 1366x768. With **Keep windows edge to edge** on, the four windows touch and the leftover space becomes a thin border around the outside; with it off, each window is centered in its tile and the gaps end up between the windows. To make the windows bigger, use fewer tiles (for example 2x1), turn on **Cover the taskbar**, or keep **Hide window title bars** on.
+**Save positions / Restore positions** remember where each window was, if you'd rather place them by hand. Accounts that aren't open when you save keep the position they had.
 
 ## Game updates
 
@@ -81,7 +81,7 @@ You can turn off the check, or the automatic login to the official Wizard101 lau
 
 ## Updating Wiz Launcher
 
-When it opens, Wiz Launcher checks GitHub for a newer version of itself (you can also press **Settings → Check for Wiz Launcher update**). If there is one, it shows what's new and asks:
+When it opens, Wiz Launcher checks GitHub for a newer version of itself (you can also press **Settings → Check for Wiz Launcher update**, or the gold **Update to** link at the top). If there is one, it shows what's new and asks:
 
 - **Update now:** it downloads the new version, checks that it arrived complete and will start on your PC, replaces `WizLauncher.ps1` and `Wiz Launcher.bat`, and restarts by itself. Your accounts, settings and saved layouts are kept; they live in a separate folder. If the new version doesn't start, Wiz Launcher puts your previous version back by itself.
 - **Not now:** it asks again the next time it opens.
@@ -104,7 +104,7 @@ Good to know:
 | Check for Wizard101 updates / log in to the official Wizard101 launcher for me | See [Game updates](#game-updates). |
 | Check for new versions of Wiz Launcher when it opens | See [Updating Wiz Launcher](#updating-wiz-launcher). |
 | Launch the ticked accounts as soon as Wiz Launcher opens | For one-click starts. |
-| Undo game video changes | Puts back the resolution, windowed mode and window position from before Wiz Launcher first changed them. Your other game options stay as they are. Close the game first. It offers to turn off Auto-resolution too, otherwise the next launch changes them again. |
+| Undo game video changes | Puts back the resolution, windowed mode and window position from before Wiz Launcher first changed them. Your other game options stay as they are. Close the game first. It offers to turn off **Set game resolution to fit** too, otherwise the next launch changes them again. |
 
 Settings are saved as soon as you change them.
 
@@ -128,10 +128,10 @@ Everything personal stays in `%APPDATA%\WizLauncher` (**Settings → Open data f
 
 - **Nothing happens when I double-click the .bat:** make sure you extracted the whole zip. Your antivirus may have blocked it (scripts that type into other windows sometimes get flagged by mistake): restore it and add an exception for the folder. If a company or school PC blocks PowerShell scripts, the .bat says so.
 - **Login typed into the wrong box, or letters missing:** raise **Wait before typing the login** on the Settings tab.
-- **Windows in the wrong place or too small:** check Layout and Monitor on the Windows tab, then press **Arrange windows**. Auto makes room for every saved account, so pick a fixed layout (for example 2x1) if you usually launch fewer.
+- **Windows in the wrong place or too small:** check Layout and Monitor on the Windows tab, then press **Arrange now**. Auto makes room for every saved account, so pick a fixed layout (for example 2x1) if you usually launch fewer.
 - **"Connection Lost!" or the login fails straight away:** usually the game needs an update. Press **Settings → Check for Wizard101 update**.
 - **The update never finishes:** look at the official Wizard101 launcher window. Log in there yourself if it's waiting, or press **Stop**.
-- **Gaps between the game windows:** turn on **Keep windows together** on the Windows tab. See [why windows don't fill their tile](#window-layout-windows-tab).
+- **Gaps between the game windows:** turn on **Keep windows edge to edge** on the Windows tab. See [why windows don't fill their tile](#window-layout-windows-tab).
 - **The taskbar stays hidden after playing:** open Wiz Launcher once with no game running and it puts your setting back. You can also change it in Windows under **Settings → Personalization → Taskbar → Taskbar behaviors**.
 - **Windows overlap a little:** the game's smallest size is bigger than the tiles (for example 3 or 4 accounts on a 1920x1080 screen). They stay on the screen; for no overlap use fewer tiles, or a bigger or second monitor.
 - **"Skipped the Wiz Launcher update check" / "Couldn't check for Wiz Launcher updates":** this never stops you playing. "Are you online?" means no internet, or GitHub is blocked on this network. "Aren't on GitHub for everyone yet" means this project page isn't public: get new versions from whoever sent you Wiz Launcher, or untick **Check for new versions of Wiz Launcher when it opens**.
