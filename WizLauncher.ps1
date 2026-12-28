@@ -1635,8 +1635,7 @@ function Get-PictureItems {
     return @($items) + @($own)
 }
 
-# The nearest line within $tol for a window edge along one axis: the start, middle and end of the
-# areas, and the edges of the other windows.
+# The nearest line within $tol for a window edge along one axis.
 function Get-SnappedAxis([int]$pos, [int]$len, $lines, [int]$tol) {
     $best = $pos; $dist = $tol + 1
     foreach ($l in $lines) {
@@ -1648,11 +1647,9 @@ function Get-SnappedAxis([int]$pos, [int]$len, $lines, [int]$tol) {
     return $best
 }
 function Get-SnappedPlace([int]$x, [int]$y, [int]$w, [int]$h, $others, [int]$tol) {
-    $xl = @(); $yl = @()
-    foreach ($a in @((Get-GridArea), (Get-TargetScreen).WorkingArea)) {
-        $xl += $a.X, ($a.X + [int]($a.Width / 2)), ($a.X + $a.Width)
-        $yl += $a.Y, ($a.Y + [int]($a.Height / 2)), ($a.Y + $a.Height)
-    }
+    $a = Get-GridArea; $wa = (Get-TargetScreen).WorkingArea
+    $xl = @($a.X, ($a.X + [int]($a.Width / 2)), ($a.X + $a.Width), $wa.X, ($wa.X + $wa.Width))
+    $yl = @($a.Y, ($a.Y + [int]($a.Height / 2)), ($a.Y + $a.Height), $wa.Y, ($wa.Y + $wa.Height))
     foreach ($o in $others) { $xl += $o.X, ($o.X + $o.W); $yl += $o.Y, ($o.Y + $o.H) }
     return @(Limit-ToGridArea (Get-SnappedAxis $x $w $xl $tol) (Get-SnappedAxis $y $h $yl $tol) $w $h)
 }

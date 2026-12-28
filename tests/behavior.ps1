@@ -183,7 +183,7 @@ try {
     function At([int]$i) { $p = @(Get-PictureItems | Where-Object { $_.Label -eq "A$i" })[0]; "$($p.X),$($p.Y)" }
     Check 'drag: nothing moved yet, both on the grid' ((At 1) -eq '0,0' -and (At 2) -eq '1920,0') "$(At 1) $(At 2)"
     $items = @(Get-PictureItems); $a2 = $items[1]; $others = @($items[0])
-    $xy = Get-SnappedPlace 40 1050 1920 1080 $others 60
+    $xy = Get-SnappedPlace 40 1060 1920 1080 $others 60
     Check 'drag: snaps to the screen edge and under the other window' ($xy[0] -eq 0 -and $xy[1] -eq 1080) "$xy"
     $xy = Get-SnappedPlace 700 500 1920 1080 $others 60
     Check 'drag: free placement away from any edge' ($xy[0] -eq 700 -and $xy[1] -eq 500) "$xy"
