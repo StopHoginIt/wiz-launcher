@@ -37,7 +37,7 @@ If Windows asks "Do you want to run this file?" or says "Windows protected your 
 ## First-time setup
 
 1. **Accounts** tab → **Add account...**. Give each account a **nickname** (for example "Main" or "Alt 1"). Use a nickname, not your username: nicknames show up in window titles and aren't encrypted. You can paste the password with Ctrl+V.
-2. The order on the Accounts tab is the order of the tiles (left to right, top to bottom). Use **Move up / Move down** to change it, or drag accounts around on the Windows tab.
+2. The order on the Accounts tab is the order of the tiles (left to right, top to bottom). Use **Move up / Move down** to change it. To put a window somewhere else on the screen, drag it on the Windows tab.
 3. **Settings** tab: check that it says **Wizard101 found**. If not, click **Auto-detect**, or **Browse...** and pick your Wizard101 folder.
 
 ## Everyday use
@@ -52,9 +52,9 @@ If Windows asks "Do you want to run this file?" or says "Windows protected your 
 
 ## Window layout (Windows tab)
 
-**Put accounts where you want them:** drag an account in the picture of your screen. If its game is open, the window moves when you let go. Windows snap to the screen edges, the middle of the screen and each other. Drop an account on another one to swap them. Wiz Launcher remembers the places and uses them for every launch and for **Arrange now**; accounts you haven't moved stay on the grid. **Put everyone back on the grid** undoes it.
+**Put accounts where you want them:** drag an account in the picture of your screen. If its game is open, the window moves when you let go. Windows snap to the screen edges, the middle of the screen and each other. Drop an account on another one to swap them. Wiz Launcher remembers the places and uses them for every launch (with **Arrange after launching** on) and for **Arrange now**; accounts you haven't moved stay on the grid. **Put everyone back on the grid** undoes it. Press Esc while dragging to cancel.
 
-For example, to keep two accounts on the left and your browser on the right: drag one to the top left corner and the other one below it. If the windows are too big for that, pick a layout with more tiles (such as 2x2) first, which makes the games smaller the next time you launch them.
+For example, to keep two accounts on the left and your browser on the right: drag one to the top left corner and the other one below it. If the two windows overlap, pick a layout with more tiles (such as 2x2): the games then start at a smaller resolution the next time you launch them, if there is one that fits.
 
 | Setting | What it does | Default |
 |---|---|---|

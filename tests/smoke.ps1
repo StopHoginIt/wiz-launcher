@@ -93,8 +93,10 @@ try {
             Start-Sleep -Milliseconds 700
             Assert-NoError $p 'dropping an account'
             Save-Shot 'windows-dropped' $box
-            $same = (Get-FileHash (Join-Path $Out 'windows.png')).Hash -eq (Get-FileHash (Join-Path $Out 'windows-dropped.png')).Hash
-            if ($same) { throw 'Dragging an account in the picture changed nothing.' }
+            # the drop was saved: the link to undo it is there now
+            Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+            $named = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Put everyone back on the grid')
+            if (-not [System.Windows.Automation.AutomationElement]::FromHandle($main.Handle).FindFirst('Descendants', $named)) { throw 'Dragging an account in the picture changed nothing.' }
         }
         Write-Host "PASS  $name tab"
     }

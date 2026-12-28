@@ -31,7 +31,7 @@ public static class WizWin {
     public static bool IsBorderless(IntPtr h) { return true; }
     public static bool EnableWindow(IntPtr h, bool e) { return true; }
     public static int[] GetRect(IntPtr h) { return W[h.ToInt64()].Rect; }
-    public static int[] GetClientSize(IntPtr h) { return new int[] { 800, 600 }; }
+    public static int[] GetClientSize(IntPtr h) { int[] r = W[h.ToInt64()].Rect; return new int[] { r[2], r[3] }; }
     public static void Place(IntPtr h, int x, int y, int w, int hh, bool b) { Placed[h.ToInt64()] = new int[] { x, y, w, hh }; }
     public static bool TypeText(IntPtr h, string t, int d) { if (TypingWorks) W[h.ToInt64()].Typed += t; return TypingWorks; }
     public static bool PressTab(IntPtr h) { return true; }
@@ -190,6 +190,7 @@ try {
     $xy = Get-SnappedPlace -900 9000 1920 1080 $others 60
     Check 'drag: never leaves the screen' ($xy[0] -eq 0 -and $xy[1] -eq 1080) "$xy"
     [WizWin]::Add(1, 'Wizard101 - A1', 11); [WizWin]::Add(2, 'Wizard101 - A2', 12)
+    foreach ($h in 1, 2) { [WizWin]::W[$h].Rect = [int[]](0, 0, 1920, 1080) }
     Complete-Drop $a2 0 1080 $null
     Check 'drop: only that window moves, right away' ([WizWin]::Placed.Count -eq 1 -and ([WizWin]::Placed[2] -join ',') -eq '0,1080,0,0') "$([WizWin]::Placed[2])"
     $script:S.Placed = @{}; Import-Settings
@@ -201,14 +202,43 @@ try {
     Complete-Drop $i1 100 900 $t
     Check 'drop on another account swaps them' ((At 1) -eq '0,1080' -and (At 2) -eq "$($i1.X),$($i1.Y)") "$(At 1) $(At 2)"
     Rename-AccountRefs 'A1' 'Zed'; $Accounts[0].Label = 'Zed'
-    Check 'a renamed account keeps its place' ($script:S.Placed['Zed'] -eq '0,1080,3840,2160' -and -not $script:S.Placed.ContainsKey('A1'))
-    $Accounts[0].Label = 'A1'; $script:S.Placed = @{ A1 = '1920,1080,3840,2160' }
+    Check 'a renamed account keeps its place' ($script:S.Placed['Zed'] -eq '0,1080,3840,2160,0,1080' -and -not $script:S.Placed.ContainsKey('A1'))
+    $Accounts[0].Label = 'A1'; $script:S.Placed = @{ A1 = '1920,1080,3840,2160,0,0' }
     [WizWin]::Reset(); $script:S.AutoResolution = $false; Invoke-Launch @($Accounts[0]) $false
     Check 'a launched account goes to its own place' ((@([WizWin]::Placed.Values)[0] -join ',') -eq '1920,1080,0,0') "$(@([WizWin]::Placed.Values)[0])"
     $script:screen = $small
     Check 'a smaller screen: scaled and kept on the screen' ((At 1) -eq '960,480' -or (At 1) -eq '960,540') (At 1)
-    [IO.File]::WriteAllText($SettingsPath, '{"Placed":{"A1":"5,5,100,100","A2":"nonsense","A3":"1,1,0,0"}}'); Import-Settings
-    Check 'damaged places in the settings are ignored' ($script:S.Placed.Count -eq 1 -and $script:S.Placed['A1'] -eq '5,5,100,100')
+    [IO.File]::WriteAllText($SettingsPath, '{"Placed":{"A1":"5,5,100,100,0,0","A2":"nonsense","A3":"1,1,0,0,0,0"}}'); Import-Settings
+    Check 'damaged places in the settings are ignored' ($script:S.Placed.Count -eq 1 -and $script:S.Placed['A1'] -eq '5,5,100,100,0,0')
+
+    # what the first independent testers found
+    $script:screen = [pscustomobject]@{ DeviceName = 'D2'; Primary = $false        # left of the main screen
+        Bounds = [pscustomobject]@{ X = -2880; Y = -100; Width = 2880; Height = 1620 }; WorkingArea = [pscustomobject]@{ X = -2880; Y = -100; Width = 2880; Height = 1580 } }
+    Reset; Add-Accounts 4
+    [IO.File]::WriteAllText((Join-Path $Bin 'Capabilities.log'), "<List name=`"Resolutions`">`r`n<Item>800x600</Item>`r`n<Item>1366x768</Item>`r`n</List>")
+    function Item([int]$i) { @(Get-PictureItems | Where-Object { $_.Label -eq "A$i" })[0] }
+    $a3 = Item 3; $was = At 2
+    Complete-Drop (Item 2) -2880 752 $a3
+    Check 'swap into a screen corner: the corner wins, the other one takes the old place' ((At 2) -eq '-2880,752' -and (At 3) -eq $was) "$(At 2) $(At 3)"
+    [WizWin]::Add(2, 'Wizard101 - A2', 12); [WizWin]::Add(1, 'Wizard101 - A1', 11); [WizWin]::W[1].Rect = [int[]](0, 0, 1366, 768); [WizWin]::W[2].Rect = [int[]](0, 0, 800, 600)
+    [void](Invoke-Arrange)
+    Check 'a smaller window stays in its corner, in the picture and with Arrange' ((At 2) -eq '-2880,920' -and ([WizWin]::Placed[2] -join ',') -eq '-2880,920,0,0') "$(At 2) $([WizWin]::Placed[2])"
+    Reset; Add-Accounts 4; $script:S.Layout = '2x1'
+    [WizWin]::Add(3, 'Wizard101 - A3', 13); [WizWin]::Add(4, 'Wizard101 - A4', 14)
+    Check 'more accounts than tiles: the open ones are in the picture' ((@(Get-PictureItems | ForEach-Object { $_.Label }) -join ',') -eq 'A3,A4')
+    $script:S.Layout = '2x2'; $i = Item 3
+    Complete-Drop $i -2880 -100 $null; $n = $script:S.Placed.Count; Complete-Drop (Item 3) $i.X $i.Y $null
+    Check 'back on its own tile: on the grid again' ($n -eq 1 -and $script:S.Placed.Count -eq 0)
+    Complete-Drop $i $i.X $i.Y $null
+    Check 'dropped where it was: nothing is saved' ($script:S.Placed.Count -eq 0)
+    foreach ($h in 3, 4) { [WizWin]::W[$h].Rect = [int[]](0, 0, 1366, 768) }
+    $t1 = Item 1; $script:S.Placed = @{}; Set-AccountPlace 'A3' $t1.X $t1.Y $t1.W $t1.H
+    Check 'a game without login does not cover a placed one' ((Get-FreeSlot (Get-WindowSlots 4).Taken 4) -eq 1)
+    Set-AccountPlace 'A4' ($t1.X + 200) $t1.Y $t1.W $t1.H
+    Check 'overlapping places are reported' ((@(Get-PlacedOverlap @(Get-PictureItems)) | Sort-Object) -join ',' -eq 'A3,A4')
+    $script:S.SavedLayout = @{ Keys = '1,1,800,600,1' }; [void](Save-WindowLayout)
+    Check 'an account named Keys keeps its saved position' ($script:S.SavedLayout['Keys'] -eq '1,1,800,600,1' -and $script:S.SavedLayout.Count -eq 3)
+    $script:screen = $small
 
     # ---- 8: undo only the video values
     Reset; $cfg = Join-Path $Bin 'config.xml'
