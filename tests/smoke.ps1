@@ -81,6 +81,23 @@ try {
             [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
             Start-Sleep -Milliseconds 400
         }
+        if ($name -eq 'Windows') {
+            # drag the first account in the picture of the screen to the bottom right corner of the picture
+            $x = [int]($box.X + $box.Width * 0.12); $y = [int]($box.Y + $box.Height * 0.36)
+            [void][Smoke.Native]::SetCursorPos($x, $y); Start-Sleep -Milliseconds 300
+            [Smoke.Native]::mouse_event(2, 0, 0, 0, [IntPtr]::Zero)
+            foreach ($i in 1..10) { [void][Smoke.Native]::SetCursorPos($x + $i * 20, $y + $i * 10); Start-Sleep -Milliseconds 60 }
+            Assert-NoError $p 'dragging an account'
+            Save-Shot 'windows-dragging' $box
+            [Smoke.Native]::mouse_event(4, 0, 0, 0, [IntPtr]::Zero)
+            Start-Sleep -Milliseconds 700
+            Assert-NoError $p 'dropping an account'
+            Save-Shot 'windows-dropped' $box
+            # the drop was saved: the link to undo it is there now
+            Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+            $named = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty, 'Put everyone back on the grid')
+            if (-not [System.Windows.Automation.AutomationElement]::FromHandle($main.Handle).FindFirst('Descendants', $named)) { throw 'Dragging an account in the picture changed nothing.' }
+        }
         Write-Host "PASS  $name tab"
     }
     # Only on GitHub's throwaway machine: does Windows accept the taskbar setting, and take it back?

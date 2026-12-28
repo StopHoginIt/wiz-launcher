@@ -24,7 +24,7 @@ param(
     [switch]$Restarted    # started by Wiz Launcher itself after an update: wait for the old copy to close
 )
 
-$AppVersion = '0.5.0'
+$AppVersion = '0.6.0'
 $ErrorActionPreference = 'Stop'
 $ScriptPath = $PSCommandPath
 trap {
@@ -815,6 +815,7 @@ $script:Defaults = [ordered]@{
     KeyDelayMs         = 15
     Checked            = @()
     SavedLayout        = @{}
+    Placed             = @{}       # accounts dragged to their own place, see Set-AccountPlace
     RememberKey        = ''
     ShortcutOffered    = $false
     CheckGameUpdates   = $true
@@ -868,6 +869,10 @@ function Import-Settings {
                     $h = @{}
                     if ($v) { foreach ($q in $v.PSObject.Properties) { $h[$q.Name] = [string]$q.Value } }
                     $script:S.SavedLayout = $h
+                } elseif ($n -eq 'Placed') {
+                    $h = @{}
+                    if ($v) { foreach ($q in $v.PSObject.Properties) { if ([string]$q.Value -match '^\d{1,5},\d{1,5},[1-9]\d{0,4},[1-9]\d{0,4},\d{1,5},\d{1,5}$') { $h[$q.Name] = [string]$q.Value } } }
+                    $script:S.Placed = $h
                 } elseif ($n -eq 'Checked') {
                     $script:S.Checked = @($v | Where-Object { $_ } | ForEach-Object { [string]$_ })
                 } elseif ($def -is [bool]) {
@@ -1558,11 +1563,183 @@ function Get-Cells([int]$count = -1, $size = $null) {
             $cells += [pscustomobject]@{
                 X = $area.X + $c * $w; Y = $area.Y + $r * $h; W = $w; H = $h
                 PX = $xs.Pos[$c]; PY = $ys.Pos[$r]; PW = $xs.Size; PH = $ys.Size
+                SW = $slotW; SH = $slotH          # the window itself
                 Cols = $cols; Rows = $rows; Overlap = ($slotW -gt $w -or $slotH -gt $h)
             }
         }
     }
     return $cells
+}
+
+# ---- accounts dragged to their own place in the picture on the Windows tab
+# Keeps a window of $w x $h inside the area the grid may use.
+function Limit-ToGridArea([int]$x, [int]$y, [int]$w, [int]$h) {
+    $a = Get-GridArea
+    return @([math]::Max($a.X, [math]::Min($x, $a.X + $a.Width - $w)), [math]::Max($a.Y, [math]::Min($y, $a.Y + $a.Height - $h)))
+}
+# Where this account's window goes: its own place if it was dragged somewhere, otherwise $cell (its
+# tile). $size = the window's real size when it's open. The place is scaled when the screen has
+# another size than when it was chosen.
+function Get-PlacedCell([string]$label, $cell, $size = $null) {
+    if (-not $script:S.Placed.ContainsKey($label)) { return $cell }
+    $p = @($script:S.Placed[$label] -split ',' | ForEach-Object { [double]$_ })
+    $c = $cell.PSObject.Copy()
+    if ($size) { $c.SW = [int]$size[0]; $c.SH = [int]$size[1] }
+    $b = (Get-TargetScreen).Bounds
+    $kx = $b.Width / $p[2]; $ky = $b.Height / $p[3]
+    $x = $b.X + $(if ($p[4]) { [int](($p[0] + $p[4]) * $kx) - $c.SW } else { [int]($p[0] * $kx) })
+    $y = $b.Y + $(if ($p[5]) { [int](($p[1] + $p[5]) * $ky) - $c.SH } else { [int]($p[1] * $ky) })
+    $xy = Limit-ToGridArea $x $y $c.SW $c.SH
+    $c.PX = $xy[0]; $c.PY = $xy[1]; $c.PW = 0; $c.PH = 0      # (no size: the window starts exactly there)
+    return $c
+}
+# Saved as "x,y,screen width,screen height,w,h". w and h are the window's size if it was put against
+# the right or bottom edge, so it stays against that edge at another game resolution; otherwise 0.
+function Set-AccountPlace([string]$label, [int]$x, [int]$y, [int]$w, [int]$h) {
+    $b = (Get-TargetScreen).Bounds; $a = Get-GridArea; $wa = (Get-TargetScreen).WorkingArea
+    $right = $x -ne $a.X -and @(($a.X + $a.Width), ($wa.X + $wa.Width)) -contains ($x + $w)
+    $bottom = $y -ne $a.Y -and @(($a.Y + $a.Height), ($wa.Y + $wa.Height)) -contains ($y + $h)
+    $new = @{}
+    foreach ($e in $script:S.Placed.GetEnumerator()) { $new[$e.Key] = $e.Value }
+    $new[$label] = '{0},{1},{2},{3},{4},{5}' -f ($x - $b.X), ($y - $b.Y), $b.Width, $b.Height, $(if ($right) { $w } else { 0 }), $(if ($bottom) { $h } else { 0 })
+    $script:S.Placed = $new
+}
+function Get-PlacedCount { @($script:Accounts | Where-Object { $script:S.Placed.ContainsKey($_.Label) }).Count }
+
+# Where every open window belongs right now: handle -> "x,y,w,h"
+function Get-WindowPlan {
+    $plan = @{}
+    foreach ($p in (Get-WindowSlots -1 $true).Pairs) { $plan[$p.Handle.ToInt64()] = '{0},{1},{2},{3}' -f $p.Cell.PX, $p.Cell.PY, $p.Cell.PW, $p.Cell.PH }
+    return $plan
+}
+# Moves the open windows of these accounts to where the picture shows them, and any other window that
+# got another tile since $before (a Get-WindowPlan). Minimized ones stay minimized.
+function Move-PlacedWindows([string[]]$labels, $before) {
+    $plan = Get-WindowPlan
+    foreach ($k in $plan.Keys) {
+        $h = [IntPtr]$k
+        if ([WizWin]::IsIconic($h) -or ($plan[$k] -eq $before[$k] -and $labels -notcontains (Get-WindowLabel $h))) { continue }
+        $c = @($plan[$k] -split ',')
+        [WizWin]::Place($h, [int]$c[0], [int]$c[1], [int]$c[2], [int]$c[3], [bool]$script:S.Borderless)
+    }
+}
+
+# How much a $w x $h window at $x, $y and the window $o cover each other: 0 to 1, where 1 = the
+# smaller one lies completely over or under the other.
+function Get-Coverage([int]$x, [int]$y, [int]$w, [int]$h, $o) {
+    $cw = [math]::Min($x + $w, $o.X + $o.W) - [math]::Max($x, $o.X)
+    $ch = [math]::Min($y + $h, $o.Y + $o.H) - [math]::Max($y, $o.Y)
+    if ($cw -le 0 -or $ch -le 0) { return 0 }
+    return $cw * $ch / [math]::Min($w * $h, $o.W * $o.H)
+}
+# The window in a cell as a picture item. $size = its real size when it's open.
+function New-PictureItem([string]$label, [string]$name, $c, $size, [bool]$isOpen, [bool]$overlap) {
+    $w = $c.SW; $h = $c.SH
+    if ($size) { $w = [int]$size[0]; $h = [int]$size[1] }
+    [pscustomobject]@{
+        Label = $label; Name = $name; Open = $isOpen; Overlap = $overlap; W = $w; H = $h
+        X = $c.PX + [math]::Max(0, [int][math]::Floor(($c.PW - $w) / 2)); Y = $c.PY + [math]::Max(0, [int][math]::Floor(($c.PH - $h) / 2))
+    }
+}
+# Marks the tiles that are mostly covered by a window with its own place, so no other window is put there.
+function Add-CoveredTiles($taken, $cells, $placed) {
+    for ($s = 0; $s -lt $cells.Count; $s++) {
+        if ($taken.ContainsKey($s)) { continue }
+        $t = New-PictureItem '' '' $cells[$s] $null $false $false
+        foreach ($c in $placed) {
+            if ((Get-Coverage $t.X $t.Y $t.W $t.H @{ X = $c.PX; Y = $c.PY; W = $c.SW; H = $c.SH }) -ge 0.5) { $taken[$s] = 'covered'; break }
+        }
+    }
+}
+
+# What the picture shows, bottom to top: one window per tile, then the accounts with their own place.
+# Open windows are where Arrange puts them, at their real size; the others at the size they will get.
+function Get-PictureItems {
+    $cells = @(Get-Cells (Get-GridCount))
+    $m = Get-WindowSlots -1 $true
+    $tiles = @{}; $own = @(); $open = @{}
+    foreach ($p in $m.Pairs) {
+        $label = Get-WindowLabel $p.Handle
+        if (-not $label -or (Get-AccountIndex $label) -lt 0 -or $open.ContainsKey($label)) { continue }
+        $open[$label] = $true
+        $size = Get-OpenWindowSize @($p.Handle)
+        if ($p.Slot -lt 0) { $own += New-PictureItem $label $label $p.Cell $size $true $false }
+        elseif (-not $tiles.ContainsKey($p.Slot)) { $tiles[$p.Slot] = New-PictureItem $label "$($p.Slot + 1)  $label" $p.Cell $size $true $p.Cell.Overlap }
+    }
+    for ($i = 0; $i -lt $script:Accounts.Count; $i++) {
+        $label = $script:Accounts[$i].Label
+        if ($open.ContainsKey($label)) { continue }
+        $slot = $i % $cells.Count
+        if ($script:S.Placed.ContainsKey($label)) { $own += New-PictureItem $label $label (Get-PlacedCell $label $cells[$slot]) $null $false $false }
+        elseif (-not $tiles.ContainsKey($slot)) { $tiles[$slot] = New-PictureItem $label "$($slot + 1)  $label" $cells[$slot] $null $false $cells[$slot].Overlap }
+    }
+    $items = @()
+    for ($s = 0; $s -lt $cells.Count; $s++) {
+        if ($tiles.ContainsKey($s)) { $items += $tiles[$s] }
+        elseif (-not $own.Count) { $items += New-PictureItem '' "$($s + 1)" $cells[$s] $null $false $cells[$s].Overlap }
+        # (otherwise its account moved away: show the free space)
+    }
+    # the one dropped last stays on top, like it was while dragging
+    $own = @($own | Sort-Object { if ($_.Label -eq $script:LastDropped) { 2 } elseif ($_.Open) { 1 } else { 0 } }, Label)
+    return @($items) + @($own)
+}
+
+# The nearest line within $tol for a window edge along one axis.
+function Get-SnappedAxis([int]$pos, [int]$len, $lines, [int]$tol) {
+    $best = $pos; $dist = $tol + 1
+    foreach ($l in $lines) {
+        foreach ($p in @([int]$l, [int]($l - $len))) {       # its near edge or its far edge on the line
+            $d = [math]::Abs($p - $pos)
+            if ($d -lt $dist) { $dist = $d; $best = $p }
+        }
+    }
+    return $best
+}
+function Get-SnappedPlace([int]$x, [int]$y, [int]$w, [int]$h, $others, [int]$tol) {
+    $a = Get-GridArea; $wa = (Get-TargetScreen).WorkingArea
+    $xl = @($a.X, ($a.X + [int]($a.Width / 2)), ($a.X + $a.Width), $wa.X, ($wa.X + $wa.Width))
+    $yl = @($a.Y, ($a.Y + [int]($a.Height / 2)), ($a.Y + $a.Height), $wa.Y, ($wa.Y + $wa.Height))
+    foreach ($o in $others) { $xl += $o.X, ($o.X + $o.W); $yl += $o.Y, ($o.Y + $o.H) }
+    return @(Limit-ToGridArea (Get-SnappedAxis $x $w $xl $tol) (Get-SnappedAxis $y $h $yl $tol) $w $h)
+}
+# The account the dragged window is dropped on: it has to cover most of it, so windows can still
+# be put close together or overlap a little.
+function Get-SwapTarget([int]$x, [int]$y, [int]$w, [int]$h, $others) {
+    $best = $null; $most = 0.7
+    foreach ($o in $others) {
+        if (-not $o.Label) { continue }
+        $k = Get-Coverage $x $y $w $h $o
+        if ($k -ge $most) { $most = $k; $best = $o }
+    }
+    return $best
+}
+# Forgets an account's own place when that is simply its tile.
+function Clear-PlaceOnTile([string]$label) {
+    $find = { @(Get-PictureItems | Where-Object { $_.Label -eq $label })[0] }
+    $now = & $find
+    $all = $script:S.Placed
+    $script:S.Placed = @{}
+    foreach ($e in $all.GetEnumerator()) { if ($e.Key -ne $label) { $script:S.Placed[$e.Key] = $e.Value } }
+    $tile = & $find
+    if (-not $tile -or $now.X -ne $tile.X -or $now.Y -ne $tile.Y) { $script:S.Placed = $all }
+}
+# Drops an account's window at $x, $y, or swaps it with the account that is already there.
+function Complete-Drop($item, [int]$x, [int]$y, $target) {
+    $moved = @($item.Label)
+    $before = Get-WindowPlan
+    if ($target) {
+        # The other account's exact place, except along a screen edge the window was snapped to.
+        $a = Get-GridArea
+        if ($x -ne $a.X -and $x + $item.W -ne $a.X + $a.Width) { $x = $target.X }
+        if ($y -ne $a.Y -and $y + $item.H -ne $a.Y + $a.Height) { $y = $target.Y }
+        Set-AccountPlace $target.Label $item.X $item.Y $target.W $target.H
+        $moved += $target.Label
+    } elseif ($x -eq $item.X -and $y -eq $item.Y) { return }
+    Set-AccountPlace $item.Label $x $y $item.W $item.H
+    foreach ($l in $moved) { Clear-PlaceOnTile $l }
+    $script:LastDropped = $item.Label
+    Save-Settings
+    Move-PlacedWindows $moved $before
 }
 
 function Get-LabelFromTitle([string]$title) {
@@ -1593,7 +1770,8 @@ function Get-FreeSlot($taken, [int]$cellCount) {
     return -1
 }
 
-# Every open game window paired with a grid cell: accounts keep their own cell, other windows
+# Every open game window paired with where it goes: accounts that were dragged somewhere have their
+# own place, the others keep their own cell, other windows
 # take free cells, and if there are more windows than cells the extras share cells (none are skipped).
 function Get-WindowSlots([int]$count = -1, [bool]$measure = $false) {
     $handles = @([WizWin]::GetHandles())
@@ -1607,22 +1785,31 @@ function Get-WindowSlots([int]$count = -1, [bool]$measure = $false) {
         $i = Get-AccountIndex (Get-WindowLabel $_)
         [pscustomobject]@{ H = $_; I = $i; Sort = $(if ($i -ge 0) { $i } else { [int]::MaxValue }); N = $_.ToInt64() }
     } | Sort-Object Sort, N)
+    $pairs = New-Object System.Collections.ArrayList
+    $own = @{}
     foreach ($o in $order) {
         if ($o.I -ge 0) {
+            $label = $script:Accounts[$o.I].Label
+            if ($script:S.Placed.ContainsKey($label) -and -not $own.ContainsKey($label)) {
+                $own[$label] = $true
+                [void]$pairs.Add(@{ Handle = $o.H; Slot = -1; Cell = (Get-PlacedCell $label $cells[$o.I % $cells.Count] (Get-OpenWindowSize @($o.H))) })
+                continue
+            }
             $slot = $o.I % $cells.Count
             if (-not $taken.ContainsKey($slot)) { $taken[$slot] = $o.H; continue }
         }
         $rest += $o.H
     }
-    $pairs = New-Object System.Collections.ArrayList
-    foreach ($k in $taken.Keys) { [void]$pairs.Add(@{ Handle = $taken[$k]; Cell = $cells[$k] }) }
+    $placed = @($pairs | ForEach-Object { $_.Cell })
+    foreach ($k in $taken.Keys) { [void]$pairs.Add(@{ Handle = $taken[$k]; Slot = $k; Cell = $cells[$k] }) }
+    if ($placed.Count) { Add-CoveredTiles $taken $cells $placed }
     $k = 0
     foreach ($h in $rest) {
         $slot = Get-FreeSlot $taken $cells.Count
         if ($slot -lt 0) { $slot = $k % $cells.Count; $k++ } else { $taken[$slot] = $h }
-        [void]$pairs.Add(@{ Handle = $h; Cell = $cells[$slot] })
+        [void]$pairs.Add(@{ Handle = $h; Slot = $slot; Cell = $cells[$slot] })
     }
-    return @{ Cells = $cells; Pairs = $pairs; Taken = $taken }
+    return @{ Cells = $cells; Pairs = $pairs; Taken = $taken; Tiled = $pairs.Count - $own.Count }
 }
 
 # The size (frame included) the open game windows will have once placed: the biggest of them,
@@ -1644,22 +1831,27 @@ function Get-OpenWindowSize($handles) {
 
 function Invoke-Arrange([int]$count = -1) {
     $m = Get-WindowSlots $count $true
-    if ($m.Cells.Count -and $m.Cells[0].Overlap -and $m.Pairs.Count -gt 1) {
+    if ($m.Cells.Count -and $m.Cells[0].Overlap -and $m.Tiled -gt 1) {
         $msg = 'The game windows are bigger than their tiles, so they overlap a little (all stay on the screen).'
         if (-not $script:OverlapNoted) { Write-Log $msg; $script:OverlapNoted = $true }
     }
     foreach ($p in $m.Pairs) {
         $c = $p.Cell
+        $unmeasured = $p.Slot -lt 0 -and [WizWin]::IsIconic($p.Handle)
         [WizWin]::Place($p.Handle, $c.PX, $c.PY, $c.PW, $c.PH, [bool]$script:S.Borderless)
+        if ($unmeasured) {       # it was minimized: now its size is known, so keep all of it on the screen
+            $c = Get-PlacedCell (Get-WindowLabel $p.Handle) $c (Get-OpenWindowSize @($p.Handle))
+            [WizWin]::Place($p.Handle, $c.PX, $c.PY, $c.PW, $c.PH, [bool]$script:S.Borderless)
+        }
     }
-    if ($m.Pairs.Count -gt $m.Cells.Count) { Write-Log "There are $($m.Pairs.Count) game windows but only $($m.Cells.Count) tiles, so some share a tile. Pick a bigger grid on the Windows tab." }
+    if ($m.Tiled -gt $m.Cells.Count) { Write-Log "There are $($m.Tiled) game windows but only $($m.Cells.Count) tiles, so some share a tile. Pick a bigger grid on the Windows tab." }
     return $m.Pairs.Count
 }
 
 function Save-WindowLayout {
     # Accounts that aren't open keep the position they had.
     $saved = @{}
-    foreach ($k in $script:S.SavedLayout.Keys) { $saved[$k] = $script:S.SavedLayout[$k] }
+    foreach ($e in $script:S.SavedLayout.GetEnumerator()) { $saved[$e.Key] = $e.Value }
     $n = 0; $skipped = 0
     foreach ($h in [WizWin]::GetHandles()) {
         $label = Get-WindowLabel $h
@@ -2185,7 +2377,7 @@ function Invoke-Launch([object[]]$accounts, [bool]$quick, [object[]]$restart = @
                 Set-Progress "launching $i of $($todo.Count)"
                 Write-Log "Launching $($a.Label) ($i of $($todo.Count))..."
                 $slot = (Get-AccountIndex $a.Label) % $cells.Count
-                try { Start-WizInstance $a $cells[$slot]; $started++ }
+                try { Start-WizInstance $a (Get-PlacedCell $a.Label $cells[$slot]); $started++ }
                 catch [System.OperationCanceledException] { throw }
                 catch { Write-Log "Error: $($_.Exception.Message)"; $failed += $a.Label; $script:FailedAccounts += $a; Set-Stage $a.Label 'Failed' }
                 Update-AccountStatus
@@ -2878,7 +3070,7 @@ function New-MainForm {
         if (Confirm-YesNo "Remove '$label' from Wiz Launcher?`n`nThis only deletes the saved login here; your Wizard101 account isn't affected." $true) {
             $script:Accounts.RemoveAt($i)
             $script:S.Checked = @($script:S.Checked | Where-Object { $_ -ne $label })
-            if ($script:S.SavedLayout.ContainsKey($label)) { $script:S.SavedLayout.Remove($label) }
+            foreach ($k in 'SavedLayout', 'Placed') { if ($script:S[$k].ContainsKey($label)) { $script:S[$k].Remove($label) } }
             Save-Settings; Save-Vault $true; Update-AccountList
             if ($script:Accounts.Count -gt 0) { Select-Account ([math]::Min($i, $script:Accounts.Count - 1)) }
         }
@@ -2915,7 +3107,11 @@ function New-MainForm {
     $pv = New-Object System.Windows.Forms.PictureBox
     $pv.Location = New-Object System.Drawing.Point((Px 14), (Px 46)); $pv.Size = New-Object System.Drawing.Size((Px 344), (Px 194))
     $pv.BackColor = $script:Lilac
-    $pv.Add_Paint({ Show-GridPreview $_.Graphics $this.ClientSize.Width $this.ClientSize.Height })
+    $pv.Add_Paint({ Show-GridPreview $_.Graphics })
+    $pv.Add_MouseDown({ if ($_.Button -eq 'Left') { Start-PictureDrag $_.X $_.Y } })
+    $pv.Add_MouseMove({ Move-PictureDrag $_.X $_.Y ($_.Button -eq 'Left') })
+    $pv.Add_MouseUp({ if ($_.Button -eq 'Left') { Stop-PictureDrag $true } })
+    $pv.Add_MouseCaptureChanged({ Stop-PictureDrag $false })
     $tWin.Controls.Add($pv)
     $script:GridPreview = $pv
     $info = Add-Note $tWin '' 14 246 344
@@ -2927,8 +3123,12 @@ function New-MainForm {
     $chkRes    = Add-Check $tWin 'Set game resolution to fit' 376 132 $script:S.AutoResolution
     $chkArr    = Add-Check $tWin 'Arrange after launching' 376 160 $script:S.ArrangeAfterLaunch
     $chkPack   = Add-Check $tWin 'Keep windows edge to edge' 376 188 $script:S.PackWindows
-    $lnkOrder  = Add-Link $tWin 'Change which account goes where' 376 222
-    $lnkOrder.Add_LinkClicked({ $script:Tabs.SelectedTab = $script:TabAccounts })
+    Add-Note $tWin 'Drag an account in the picture to move it. Drop it on another one to swap them.' 376 216 242 | Out-Null
+    $lnkGrid = Add-Link $tWin 'Put everyone back on the grid' 376 254
+    $lnkGrid.Visible = $false
+    $lnkGrid.Add_LinkClicked({ $script:S.Placed = @{}; Save-Settings; [void](Invoke-Arrange); Update-GridInfo; Write-Log 'Every account is back on its grid tile.' })
+    $script:LnkGrid = $lnkGrid
+    Set-Tip $lnkGrid 'Forgets the places you dragged accounts to and arranges the open windows on the grid.'
     $script:ChkHide = $chkHide
     $script:ChkBorder = $chkBorder; $script:ChkTask = $chkTask; $script:ChkRes = $chkRes; $script:ChkArr = $chkArr; $script:ChkPack = $chkPack
     Set-Tip $chkBorder 'Removes the title bar and border of each game window, so the tiles fit edge to edge.'
@@ -3172,6 +3372,9 @@ function New-MainForm {
             if ($sel.Count -gt 0) { Write-Log 'Launching the ticked accounts (you can turn this off on the Settings tab)...'; Invoke-Launch $sel $false }
         }
     })
+    # Esc while dragging an account in the picture puts it back
+    $form.KeyPreview = $true
+    $form.Add_KeyDown({ if ($_.KeyCode -eq 'Escape' -and $script:Drag) { Stop-PictureDrag $false; $_.Handled = $true } })
     $form.Add_FormClosing({
         if ($script:Busy) {
             $_.Cancel = $true
@@ -3229,10 +3432,13 @@ function Move-Account([int]$delta) {
     $t = $script:Accounts[$i]; $script:Accounts[$i] = $script:Accounts[$j]; $script:Accounts[$j] = $t
     Save-Vault; Update-AccountList; Select-Account $j
 }
-# A renamed account keeps its tick, its saved window position and its open window.
+# A renamed account keeps its tick, its place on the screen, its saved window position and its open window.
 function Rename-AccountRefs([string]$old, [string]$new) {
     $script:S.Checked = @($script:S.Checked | ForEach-Object { if ($_ -eq $old) { $new } else { $_ } })
-    if ($script:S.SavedLayout.ContainsKey($old)) { $v = $script:S.SavedLayout[$old]; $script:S.SavedLayout.Remove($old); $script:S.SavedLayout[$new] = $v }
+    foreach ($k in 'SavedLayout', 'Placed') {
+        $h = $script:S[$k]
+        if ($h.ContainsKey($old)) { $v = $h[$old]; $h.Remove($old); $h[$new] = $v }
+    }
     foreach ($h in [WizWin]::GetHandles()) { if ((Get-WindowLabel $h) -eq $old) { Set-WindowLabel $h $new } }
     $script:Stage.Remove($old)
     if ($script:LoginState.ContainsKey($old)) { $script:LoginState[$new] = $script:LoginState[$old]; $script:LoginState.Remove($old) }
@@ -3458,6 +3664,21 @@ function Update-WindowList {
     if (($lines -join "`n") -eq (@($script:LbWin.Items) -join "`n")) { return }       # no flicker while nothing changes
     $script:LbWin.Items.Clear()
     $script:LbWin.Items.AddRange([object[]]$lines)
+    if ($script:GridPreview) { $script:GridPreview.Invalidate() }        # the picture shows the open windows too
+}
+
+# The first two accounts that overlap by more than a sliver because of where you put them, or $null:
+# both have their own place, or one has and both are open.
+function Get-PlacedOverlap($items) {
+    $own = @($items | Where-Object { $_.Label })
+    for ($i = 0; $i -lt $own.Count; $i++) {
+        for ($j = $i + 1; $j -lt $own.Count; $j++) {
+            $o = $own[$i]; $q = $own[$j]
+            $n = @($o, $q | Where-Object { $script:S.Placed.ContainsKey($_.Label) }).Count
+            if ($n -eq 0 -or ($n -eq 1 -and -not ($o.Open -and $q.Open))) { continue }
+            if ((Get-Coverage $o.X $o.Y $o.W $o.H $q) -gt 0.02) { return @($o.Label, $q.Label) }
+        }
+    }
 }
 
 # The line under the picture of the grid, and the picture itself.
@@ -3466,25 +3687,90 @@ function Update-GridInfo {
     $cells = @(Get-Cells (Get-GridCount))
     $c = $cells[0]
     $res = Get-BestResolution $c.W $c.H
-    $n = $script:Accounts.Count
+    $own = Get-PlacedCount
+    $n = $script:Accounts.Count - $own       # accounts that use the grid
     $txt = '{0} x {1} grid, games at {2}x{3}.' -f $c.Cols, $c.Rows, $res.W, $res.H
     if (-not $res.Fits) { $txt = "Windows overlap a little: the game's smallest size is {0}x{1}. They all stay on the screen." -f $res.W, $res.H }
     elseif (-not $script:S.AutoResolution) { $txt = '{0} x {1} grid. {2}x{3} is the best game resolution for it.' -f $c.Cols, $c.Rows, $res.W, $res.H }
+    if ($own) { $txt += ' {0} placed by you.' -f $own }
     if ($n -gt $cells.Count) { $txt += " There are $n accounts for $($cells.Count) tile$(if ($cells.Count -ne 1) { 's' }), so some share a tile." }
+    $items = @(Get-PictureItems)
+    $clash = Get-PlacedOverlap $items
+    if ($clash) {
+        $min = Get-BestResolution 1 1
+        $txt = '{0} and {1} overlap.' -f $clash[0], $clash[1]
+        if ($res.W * $res.H -gt $min.W * $min.H) { $txt += ' For smaller games, pick a layout with more tiles before you launch.' }
+    }
     $script:GridInfo.Text = $txt
-    $script:GridInfo.ForeColor = if ($res.Fits -and $n -le $cells.Count) { $script:Muted } else { $script:Warn }
+    $script:GridInfo.ForeColor = if (-not $clash -and $res.Fits -and $n -le $cells.Count) { $script:Muted } else { $script:Warn }
+    $script:LnkGrid.Visible = $own -gt 0
     $script:GridPreview.AccessibleName = 'Picture of the grid'
-    $script:GridPreview.AccessibleDescription = $txt + ' ' + ((0..($cells.Count - 1) | ForEach-Object { if ($_ -lt $n) { 'Tile {0}: {1}.' -f ($_ + 1), $script:Accounts[$_].Label } }) -join ' ')
+    $script:GridPreview.AccessibleDescription = $txt + ' ' + (@($items | Where-Object { $_.Label } | ForEach-Object { '{0} at {1}, {2}.' -f $_.Label, $_.X, $_.Y }) -join ' ')
     $script:GridPreview.Invalidate()
 }
 
+# How the picture maps to the screen: screen position = (picture position - offset) / K
+function Get-PictureScale {
+    $b = (Get-TargetScreen).Bounds
+    $w = $script:GridPreview.ClientSize.Width; $h = $script:GridPreview.ClientSize.Height
+    $k = [math]::Min($w / $b.Width, $h / $b.Height)
+    return @{ K = $k; X = $b.X - ($w - $b.Width * $k) / 2 / $k; Y = $b.Y - ($h - $b.Height * $k) / 2 / $k }
+}
+$script:Picture = @()      # what was drawn last
+$script:LastDropped = ''
+$script:Drag = $null       # the account being dragged in the picture
+function Get-PictureItemAt([int]$mx, [int]$my) {
+    $s = Get-PictureScale
+    $x = $s.X + $mx / $s.K; $y = $s.Y + $my / $s.K
+    for ($i = $script:Picture.Count - 1; $i -ge 0; $i--) {
+        $p = $script:Picture[$i]
+        if ($p.Label -and $x -ge $p.X -and $x -lt $p.X + $p.W -and $y -ge $p.Y -and $y -lt $p.Y + $p.H) { return $p }
+    }
+}
+function Start-PictureDrag([int]$mx, [int]$my) {
+    if ($script:Busy) { return }
+    $p = Get-PictureItemAt $mx $my
+    if (-not $p) { return }
+    $others = @($script:Picture | Where-Object { $_ -ne $p })
+    # Accounts it already lies on aren't swapped with: a small move away from them is just a move.
+    $swap = @($others | Where-Object { (Get-Coverage $p.X $p.Y $p.W $p.H $_) -lt 0.7 })
+    $script:Drag = @{ Item = $p; Others = $others; Swap = $swap; MX = $mx; MY = $my; X = $p.X; Y = $p.Y; Target = $null; Moving = $false }
+}
+function Move-PictureDrag([int]$mx, [int]$my, [bool]$down) {
+    $d = $script:Drag
+    if (-not $d) {
+        $script:GridPreview.Cursor = if (Get-PictureItemAt $mx $my) { [System.Windows.Forms.Cursors]::SizeAll } else { [System.Windows.Forms.Cursors]::Default }
+        return
+    }
+    if (-not $down) { Stop-PictureDrag $false; return }
+    # a plain click with a shaky hand isn't a drag
+    if (-not $d.Moving -and [math]::Abs($mx - $d.MX) -lt (Px 4) -and [math]::Abs($my - $d.MY) -lt (Px 4)) { return }
+    $d.Moving = $true
+    $s = Get-PictureScale
+    $xy = Get-SnappedPlace ($d.Item.X + ($mx - $d.MX) / $s.K) ($d.Item.Y + ($my - $d.MY) / $s.K) $d.Item.W $d.Item.H $d.Others ((Px 6) / $s.K)
+    $d.X = $xy[0]; $d.Y = $xy[1]
+    $d.Target = Get-SwapTarget $d.X $d.Y $d.Item.W $d.Item.H $d.Swap
+    # closer to where it came from than to the other one: just a move
+    if ($d.Target -and [math]::Abs($d.X - $d.Item.X) + [math]::Abs($d.Y - $d.Item.Y) -lt [math]::Abs($d.X - $d.Target.X) + [math]::Abs($d.Y - $d.Target.Y)) { $d.Target = $null }
+    $script:GridInfo.ForeColor = $script:Muted
+    $script:GridInfo.Text = if ($d.Target) { "Let go to swap $($d.Item.Label) and $($d.Target.Label)." } else { "Let go to put $($d.Item.Label) here." }
+    $script:GridPreview.Invalidate()
+}
+# $drop: the mouse button was released; otherwise the drag was interrupted and nothing changes.
+function Stop-PictureDrag([bool]$drop) {
+    $d = $script:Drag
+    $script:Drag = $null
+    if (-not $d -or -not $d.Moving) { return }
+    if ($drop -and -not $script:Busy) { Complete-Drop $d.Item $d.X $d.Y $d.Target }
+    Update-GridInfo
+}
+
 # Draws the monitor with the game windows where Arrange will put them, true to scale.
-function Show-GridPreview($g, [int]$w, [int]$h) {
+function Show-GridPreview($g) {
     $scr = Get-TargetScreen
     $b = $scr.Bounds; $wa = $scr.WorkingArea
-    $k = [math]::Min($w / $b.Width, $h / $b.Height)
-    $ox = ($w - $b.Width * $k) / 2; $oy = ($h - $b.Height * $k) / 2
-    $rect = { param($x, $y, $rw, $rh) New-Object System.Drawing.RectangleF([single]($ox + ($x - $b.X) * $k), [single]($oy + ($y - $b.Y) * $k), [single]($rw * $k), [single]($rh * $k)) }
+    $s = Get-PictureScale
+    $rect = { param($x, $y, $rw, $rh) New-Object System.Drawing.RectangleF([single](($x - $s.X) * $s.K), [single](($y - $s.Y) * $s.K), [single]($rw * $s.K), [single]($rh * $s.K)) }
     $dark = New-Object System.Drawing.SolidBrush $script:AccentDk
     $bar = New-Object System.Drawing.SolidBrush $script:Muted
     $fill = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(232, $script:Lilac))
@@ -3493,30 +3779,32 @@ function Show-GridPreview($g, [int]$w, [int]$h) {
     $bold = New-Object System.Drawing.Font('Segoe UI Semibold', 8.5)
     $fmt = New-Object System.Drawing.StringFormat
     $fmt.Alignment = 'Center'; $fmt.Trimming = 'EllipsisCharacter'; $fmt.FormatFlags = 'NoWrap'
-    $pen = $null
+    $pen = New-Object System.Drawing.Pen($script:Accent, [single](Px 1))
+    $warnPen = New-Object System.Drawing.Pen($script:Warn, [single](Px 1))
+    $gold = New-Object System.Drawing.Pen($script:Gold, [single](Px 2))
     try {
         $g.FillRectangle($bar, (& $rect $b.X $b.Y $b.Width $b.Height))              # the taskbar is what the work area leaves out
         $g.FillRectangle($dark, (& $rect $wa.X $wa.Y $wa.Width $wa.Height))
-        $cells = @(Get-Cells (Get-GridCount))
-        $res = Get-BestResolution $cells[0].W $cells[0].H
-        $ww = $res.W; $wh = $res.H
-        if (-not $script:S.Borderless) { $ww += (Px 16); $wh += (Px 39) }
-        $pen = New-Object System.Drawing.Pen($(if ($cells[0].Overlap) { $script:Warn } else { $script:Accent }), [single](Px 1))
+        $drag = if ($script:Drag -and $script:Drag.Moving) { $script:Drag } else { $null }
+        if ($drag) {
+            $held = $drag.Item.PSObject.Copy(); $held.X = $drag.X; $held.Y = $drag.Y; $held.Name = $held.Label
+            $items = @($drag.Others) + @($held)
+        } else { $items = @(Get-PictureItems); $script:Picture = $items }
         $open = Get-OpenLabels
-        for ($i = 0; $i -lt $cells.Count; $i++) {
-            $c = $cells[$i]
-            $r = & $rect ($c.PX + [math]::Max(0, ($c.PW - $ww) / 2)) ($c.PY + [math]::Max(0, ($c.PH - $wh) / 2)) $ww $wh
+        foreach ($p in $items) {
+            $r = & $rect $p.X $p.Y $p.W $p.H
             $g.FillRectangle($fill, $r)
-            $g.DrawRectangle($pen, $r.X, $r.Y, $r.Width, $r.Height)
-            $name = [string]($i + 1)
-            $a = if ($i -lt $script:Accounts.Count) { $script:Accounts[$i].Label } else { $null }
-            if ($a) { $name += "  $a" }
+            $line = if ($drag -and ($p -eq $held -or $p -eq $drag.Target)) { $gold } elseif ($p.Overlap) { $warnPen } else { $pen }
+            $g.DrawRectangle($line, $r.X, $r.Y, $r.Width, $r.Height)
+            $name = $p.Name; $a = $p.Label
+            $gw = $p.W; $gh = $p.H                     # the game picture, without a title bar
+            if (-not $script:S.Borderless) { $gw -= (Px 16); $gh -= (Px 39) }
             $mid = $r.Y + $r.Height / 2
             $g.DrawString($name, $bold, $dark, (New-Object System.Drawing.RectangleF($r.X, [single]($mid - (Px 15)), $r.Width, [single](Px 16))), $fmt)
-            if ($r.Height -ge (Px 40)) { $g.DrawString(('{0}x{1}' -f $res.W, $res.H), $small, $dark, (New-Object System.Drawing.RectangleF($r.X, [single]($mid + (Px 1)), $r.Width, [single](Px 14))), $fmt) }
+            if ($r.Height -ge (Px 40)) { $g.DrawString(('{0}x{1}' -f $gw, $gh), $small, $dark, (New-Object System.Drawing.RectangleF($r.X, [single]($mid + (Px 1)), $r.Width, [single](Px 14))), $fmt) }
             if ($a -and $open -contains $a) { $g.SmoothingMode = 'AntiAlias'; $g.FillEllipse($dot, [single]($r.X + (Px 5)), [single]($r.Y + (Px 5)), [single](Px 8), [single](Px 8)); $g.SmoothingMode = 'Default' }
         }
-    } finally { foreach ($d in @($dark, $bar, $fill, $dot, $small, $bold, $fmt, $pen)) { if ($d) { $d.Dispose() } } }
+    } finally { foreach ($d in @($dark, $bar, $fill, $dot, $small, $bold, $fmt, $pen, $warnPen, $gold)) { if ($d) { $d.Dispose() } } }
 }
 
 function Save-MainWindowPosition {
