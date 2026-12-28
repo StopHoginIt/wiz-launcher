@@ -52,6 +52,8 @@ $json = '[{"Label":"Main","Username":"demo1","Password":"Pass one"},{"Label":"Al
 [IO.File]::WriteAllText((Join-Path $data 'vault.dat'), [WizVault]::Encrypt($json, $master))
 $key = [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($master), [Text.Encoding]::UTF8.GetBytes('WizLauncher-remember-v1'), 'CurrentUser'))
 $set = @{ BinPath = $bin; RememberKey = $key; CheckGameUpdates = $false; CheckAppUpdates = $false; ShortcutOffered = $true; LaunchOnStart = $true; HideTaskbar = $true; LoginWaitSeconds = 2; Checked = @('Main', 'Alt 1') }
+$scr = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+$set.Placed = @{ 'Alt 1' = "0,300,$($scr.Width),$($scr.Height)" }      # dragged to the left side
 [IO.File]::WriteAllText((Join-Path $data 'settings.json'), ($set | ConvertTo-Json))
 $log = Join-Path $data 'launcher.log'
 function Read-Log { if ([IO.File]::Exists($log)) { try { [IO.File]::ReadAllText($log) } catch { '' } } else { '' } }
@@ -91,6 +93,9 @@ try {
     $titles = @([WizWin]::GetHandles() | ForEach-Object { [WizWin]::GetTitle($_) } | Sort-Object)
     Check 'windows are named after their accounts' (($titles -join '|') -eq 'Wizard101 - Alt 1|Wizard101 - Main') ($titles -join '|')
     Check 'windows are borderless' (-not @([WizWin]::GetHandles() | Where-Object { -not [WizWin]::IsBorderless($_) }))
+    $alt = @([WizWin]::GetHandles() | Where-Object { [WizWin]::GetTitle($_) -eq 'Wizard101 - Alt 1' })[0]
+    $at = [WizWin]::GetRect($alt)
+    Check 'a dragged account opens at its own place' ($at[0] -eq 0 -and $at[1] -eq 300) ($at -join ',')
     Check 'no passwords or usernames in the log' ($all -notmatch 'demo1|demo2|Pass one|Pass two')
     foreach ($h in [WizWin]::GetHandles()) { [WizWin]::CloseWindow($h) }
     $sw.Restart(); while ($sw.Elapsed.TotalSeconds -lt 15 -and [WizWin]::GetTaskbarState() -ne $taskbar) { Start-Sleep -Milliseconds 300 }

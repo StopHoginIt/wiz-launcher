@@ -2,6 +2,12 @@
 
 The version is shown in Wiz Launcher's window title.
 
+## 0.6.0 - 2026-12-28
+
+- **Drag accounts where you want them.** On the Windows tab, drag an account in the picture of your screen, for example two accounts on the left with your browser on the right. If its game is open, the window moves as soon as you let go.
+- Windows snap to the screen edges, the middle of the screen and each other, so they line up. Drop an account on another one to swap them.
+- The places are remembered for the next launch and for Arrange. "Put everyone back on the grid" undoes it.
+
 ## 0.5.0 - 2026-12-27
 
 A new look, a taskbar option and 11 fixes.

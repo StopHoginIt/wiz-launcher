@@ -78,7 +78,7 @@ function Reset {
     $script:BackupDir = Join-Path $DataDir 'backup'; $script:OldCredDir = Join-Path $tmp 'none'; $script:Bin = Join-Path $tmp 'game/Bin'
     [IO.File]::WriteAllText((Join-Path $Bin 'WizardGraphicalClient.exe'), 'x')
     $script:S = [ordered]@{}; foreach ($k in $script:Defaults.Keys) { $script:S[$k] = $script:Defaults[$k] }
-    $script:S.SavedLayout = @{}; $script:S.CheckGameUpdates = $false; $script:S.BinPath = $script:Bin
+    $script:S.SavedLayout = @{}; $script:S.Placed = @{}; $script:S.CheckGameUpdates = $false; $script:S.BinPath = $script:Bin
     $script:Log = New-Object System.Collections.ArrayList; $script:Asked = New-Object System.Collections.ArrayList; $script:Dialogs = New-Object System.Collections.ArrayList
     $script:StartupNotes = New-Object System.Collections.ArrayList; $script:Accounts = New-Object System.Collections.ArrayList
     $script:Master = $null; $script:PidLabels = @{}; $script:LoginState = @{}; $script:Stage = @{}; $script:TaskbarDone = $false; $script:Busy = $false
@@ -172,6 +172,43 @@ try {
     [void](Invoke-Arrange); $a = [WizWin]::Placed[1][0]; $b = [WizWin]::Placed[3][0]
     [WizWin]::Order.Reverse(); [void](Invoke-Arrange)
     Check 'arrange keeps windows in place' ($a -lt $b -and [WizWin]::Placed[1][0] -eq $a -and [WizWin]::Placed[3][0] -eq $b)
+
+    # ---- accounts dragged to their own place (made-up 4K screen: 2x2 tiles, 1920x1080 windows)
+    $small = $screen
+    $script:screen = [pscustomobject]@{ DeviceName = 'D1'; Primary = $true
+        Bounds = [pscustomobject]@{ X = 0; Y = 0; Width = 3840; Height = 2160 }; WorkingArea = [pscustomobject]@{ X = 0; Y = 0; Width = 3840; Height = 2100 } }
+    Reset; Add-Accounts 2
+    $script:S.Layout = '2x2'
+    [IO.File]::WriteAllText((Join-Path $Bin 'Capabilities.log'), "<List name=`"Resolutions`">`r`n<Item>800x600</Item>`r`n<Item>1920x1080</Item>`r`n</List>")
+    function At([int]$i) { $p = @(Get-PictureItems | Where-Object { $_.Label -eq "A$i" })[0]; "$($p.X),$($p.Y)" }
+    Check 'drag: nothing moved yet, both on the grid' ((At 1) -eq '0,0' -and (At 2) -eq '1920,0') "$(At 1) $(At 2)"
+    $items = @(Get-PictureItems); $a2 = $items[1]; $others = @($items[0])
+    $xy = Get-SnappedPlace 40 1050 1920 1080 $others 60
+    Check 'drag: snaps to the screen edge and under the other window' ($xy[0] -eq 0 -and $xy[1] -eq 1080) "$xy"
+    $xy = Get-SnappedPlace 700 500 1920 1080 $others 60
+    Check 'drag: free placement away from any edge' ($xy[0] -eq 700 -and $xy[1] -eq 500) "$xy"
+    $xy = Get-SnappedPlace -900 9000 1920 1080 $others 60
+    Check 'drag: never leaves the screen' ($xy[0] -eq 0 -and $xy[1] -eq 1080) "$xy"
+    [WizWin]::Add(1, 'Wizard101 - A1', 11); [WizWin]::Add(2, 'Wizard101 - A2', 12)
+    Complete-Drop $a2 0 1080 $null
+    Check 'drop: only that window moves, right away' ([WizWin]::Placed.Count -eq 1 -and ([WizWin]::Placed[2] -join ',') -eq '0,1080,0,0') "$([WizWin]::Placed[2])"
+    $script:S.Placed = @{}; Import-Settings
+    [WizWin]::Placed.Clear(); [void](Invoke-Arrange)
+    Check 'drop: remembered, and used by Arrange' ((At 2) -eq '0,1080' -and ([WizWin]::Placed[2] -join ',') -eq '0,1080,0,0' -and [WizWin]::Placed.Count -eq 2) "$(At 2) $([WizWin]::Placed[2])"
+    $items = @(Get-PictureItems); $i1 = $items | Where-Object { $_.Label -eq 'A1' }; $i2 = $items | Where-Object { $_.Label -eq 'A2' }
+    $t = Get-SwapTarget 100 900 1920 1080 @($i2)
+    Check 'drop on another account finds it, next to it does not' ($t.Label -eq 'A2' -and -not (Get-SwapTarget 0 500 1920 1080 @($i2)))
+    Complete-Drop $i1 100 900 $t
+    Check 'drop on another account swaps them' ((At 1) -eq '0,1080' -and (At 2) -eq "$($i1.X),$($i1.Y)") "$(At 1) $(At 2)"
+    Rename-AccountRefs 'A1' 'Zed'; $Accounts[0].Label = 'Zed'
+    Check 'a renamed account keeps its place' ($script:S.Placed['Zed'] -eq '0,1080,3840,2160' -and -not $script:S.Placed.ContainsKey('A1'))
+    $Accounts[0].Label = 'A1'; $script:S.Placed = @{ A1 = '1920,1080,3840,2160' }
+    [WizWin]::Reset(); $script:S.AutoResolution = $false; Invoke-Launch @($Accounts[0]) $false
+    Check 'a launched account goes to its own place' ((@([WizWin]::Placed.Values)[0] -join ',') -eq '1920,1080,0,0') "$(@([WizWin]::Placed.Values)[0])"
+    $script:screen = $small
+    Check 'a smaller screen: scaled and kept on the screen' ((At 1) -eq '960,480' -or (At 1) -eq '960,540') (At 1)
+    [IO.File]::WriteAllText($SettingsPath, '{"Placed":{"A1":"5,5,100,100","A2":"nonsense","A3":"1,1,0,0"}}'); Import-Settings
+    Check 'damaged places in the settings are ignored' ($script:S.Placed.Count -eq 1 -and $script:S.Placed['A1'] -eq '5,5,100,100')
 
     # ---- 8: undo only the video values
     Reset; $cfg = Join-Path $Bin 'config.xml'
