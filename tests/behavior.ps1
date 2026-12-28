@@ -13,7 +13,7 @@ $ast = [System.Management.Automation.Language.Parser]::ParseInput($text, [ref]$n
 foreach ($f in $ast.FindAll({ param($a) $a -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) { . ([scriptblock]::Create($f.Extent.Text)) }
 $cs = [regex]::Match($text, "(?s)Add-Type -TypeDefinition @'\r?\n(.*?)\r?\n'@").Groups[1].Value.Replace('public static class WizWin {', 'public static class WizWinReal {')
 $fake = @'
-public class FakeWindow { public string Title = ""; public int Pid; public int[] Rect = new int[] { 0, 0, 800, 600 }; public string Typed = ""; public bool Closes = true; }
+public class FakeWindow { public string Title = ""; public int Pid; public int[] Rect = new int[] { 0, 0, 800, 600 }; public string Typed = ""; public bool Closes = true, Min = false; }
 public static class WizWin {
     public static Dictionary<long, FakeWindow> W = new Dictionary<long, FakeWindow>();
     public static List<IntPtr> Order = new List<IntPtr>();
@@ -27,12 +27,12 @@ public static class WizWin {
     public static int GetPid(IntPtr h) { return W[h.ToInt64()].Pid; }
     public static bool SetTitle(IntPtr h, string t) { if (TitleWorks) W[h.ToInt64()].Title = t; return TitleWorks; }
     public static bool IsWindow(IntPtr h) { return W.ContainsKey(h.ToInt64()); }
-    public static bool IsIconic(IntPtr h) { return false; }
+    public static bool IsIconic(IntPtr h) { return W[h.ToInt64()].Min; }
     public static bool IsBorderless(IntPtr h) { return true; }
     public static bool EnableWindow(IntPtr h, bool e) { return true; }
     public static int[] GetRect(IntPtr h) { return W[h.ToInt64()].Rect; }
     public static int[] GetClientSize(IntPtr h) { int[] r = W[h.ToInt64()].Rect; return new int[] { r[2], r[3] }; }
-    public static void Place(IntPtr h, int x, int y, int w, int hh, bool b) { Placed[h.ToInt64()] = new int[] { x, y, w, hh }; }
+    public static void Place(IntPtr h, int x, int y, int w, int hh, bool b) { W[h.ToInt64()].Min = false; Placed[h.ToInt64()] = new int[] { x, y, w, hh }; }
     public static bool TypeText(IntPtr h, string t, int d) { if (TypingWorks) W[h.ToInt64()].Typed += t; return TypingWorks; }
     public static bool PressTab(IntPtr h) { return true; }
     public static bool PressEnter(IntPtr h) { return true; }
@@ -236,8 +236,18 @@ try {
     Check 'a game without login does not cover a placed one' ((Get-FreeSlot (Get-WindowSlots 4).Taken 4) -eq 1)
     Set-AccountPlace 'A4' ($t1.X + 200) $t1.Y $t1.W $t1.H
     Check 'overlapping places are reported' ((@(Get-PlacedOverlap @(Get-PictureItems)) | Sort-Object) -join ',' -eq 'A3,A4')
+    $script:S.Placed = @{}; $big = Item 3; $big.X = 0; $big.Y = 0; $big.W = 1366; $big.H = 768
+    Check 'a big window can be swapped with a smaller one' ((Get-SwapTarget 0 0 1366 768 @([pscustomobject]@{ Label = 'S'; X = 100; Y = 50; W = 800; H = 600 })).Label -eq 'S')
+    $script:S.Layout = '2x1'; [WizWin]::Add(1, 'Wizard101 - A1', 11); [WizWin]::W[1].Rect = [int[]](0, 0, 1366, 768); [void](Invoke-Arrange)
+    # A1 and A3 share the first tile; dragging A4 out of the second one frees it for A3
+    [WizWin]::Placed.Clear(); Complete-Drop (Item 4) -2880 752 $null
+    $q = Item 3; $r = [WizWin]::Placed[3]
+    Check 'more open accounts than tiles: every window goes where the picture shows it' ($r -and $q.X -eq $r[0] + [math]::Max(0, [int][math]::Floor(($r[2] - 1366) / 2)) -and -not [WizWin]::Placed.ContainsKey(1)) "$($q.X) $r"
+    Set-AccountPlace 'A1' -1514 752 1366 768
+    [WizWin]::W[1].Rect = [int[]](0, 0, 2000, 1200); [WizWin]::W[1].Min = $true; [void](Invoke-Arrange)
+    Check 'a minimized window comes back completely on the screen' (([WizWin]::Placed[1] -join ',') -eq '-2000,320,0,0') "$([WizWin]::Placed[1])"
     $script:S.SavedLayout = @{ Keys = '1,1,800,600,1' }; [void](Save-WindowLayout)
-    Check 'an account named Keys keeps its saved position' ($script:S.SavedLayout['Keys'] -eq '1,1,800,600,1' -and $script:S.SavedLayout.Count -eq 3)
+    Check 'an account named Keys keeps its saved position' ($script:S.SavedLayout['Keys'] -eq '1,1,800,600,1' -and $script:S.SavedLayout.Count -eq 4)
     $script:screen = $small
 
     # ---- 8: undo only the video values

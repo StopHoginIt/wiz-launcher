@@ -1606,23 +1606,31 @@ function Set-AccountPlace([string]$label, [int]$x, [int]$y, [int]$w, [int]$h) {
 }
 function Get-PlacedCount { @($script:Accounts | Where-Object { $script:S.Placed.ContainsKey($_.Label) }).Count }
 
-# Moves the open windows of these accounts to where the picture shows them. Minimized ones stay minimized.
-function Move-PlacedWindows([string[]]$labels) {
-    $m = Get-WindowSlots -1 $true
-    foreach ($p in $m.Pairs) {
-        $label = Get-WindowLabel $p.Handle
-        if (-not $label -or $labels -notcontains $label -or [WizWin]::IsIconic($p.Handle)) { continue }
-        $c = $p.Cell
-        [WizWin]::Place($p.Handle, $c.PX, $c.PY, $c.PW, $c.PH, [bool]$script:S.Borderless)
+# Where every open window belongs right now: handle -> "x,y,w,h"
+function Get-WindowPlan {
+    $plan = @{}
+    foreach ($p in (Get-WindowSlots -1 $true).Pairs) { $plan[$p.Handle.ToInt64()] = '{0},{1},{2},{3}' -f $p.Cell.PX, $p.Cell.PY, $p.Cell.PW, $p.Cell.PH }
+    return $plan
+}
+# Moves the open windows of these accounts to where the picture shows them, and any other window that
+# got another tile since $before (a Get-WindowPlan). Minimized ones stay minimized.
+function Move-PlacedWindows([string[]]$labels, $before) {
+    $plan = Get-WindowPlan
+    foreach ($k in $plan.Keys) {
+        $h = [IntPtr]$k
+        if ([WizWin]::IsIconic($h) -or ($plan[$k] -eq $before[$k] -and $labels -notcontains (Get-WindowLabel $h))) { continue }
+        $c = @($plan[$k] -split ',')
+        [WizWin]::Place($h, [int]$c[0], [int]$c[1], [int]$c[2], [int]$c[3], [bool]$script:S.Borderless)
     }
 }
 
-# How much of a $w x $h window at $x, $y lies over the window $o (0 to 1).
+# How much a $w x $h window at $x, $y and the window $o cover each other: 0 to 1, where 1 = the
+# smaller one lies completely over or under the other.
 function Get-Coverage([int]$x, [int]$y, [int]$w, [int]$h, $o) {
     $cw = [math]::Min($x + $w, $o.X + $o.W) - [math]::Max($x, $o.X)
     $ch = [math]::Min($y + $h, $o.Y + $o.H) - [math]::Max($y, $o.Y)
     if ($cw -le 0 -or $ch -le 0) { return 0 }
-    return $cw * $ch / ($w * $h)
+    return $cw * $ch / [math]::Min($w * $h, $o.W * $o.H)
 }
 # The window in a cell as a picture item. $size = its real size when it's open.
 function New-PictureItem([string]$label, [string]$name, $c, $size, [bool]$isOpen, [bool]$overlap) {
@@ -1718,6 +1726,7 @@ function Clear-PlaceOnTile([string]$label) {
 # Drops an account's window at $x, $y, or swaps it with the account that is already there.
 function Complete-Drop($item, [int]$x, [int]$y, $target) {
     $moved = @($item.Label)
+    $before = Get-WindowPlan
     if ($target) {
         # The other account's exact place, except along a screen edge the window was snapped to.
         $a = Get-GridArea
@@ -1730,7 +1739,7 @@ function Complete-Drop($item, [int]$x, [int]$y, $target) {
     foreach ($l in $moved) { Clear-PlaceOnTile $l }
     $script:LastDropped = $item.Label
     Save-Settings
-    Move-PlacedWindows $moved
+    Move-PlacedWindows $moved $before
 }
 
 function Get-LabelFromTitle([string]$title) {
@@ -1828,7 +1837,12 @@ function Invoke-Arrange([int]$count = -1) {
     }
     foreach ($p in $m.Pairs) {
         $c = $p.Cell
+        $unmeasured = $p.Slot -lt 0 -and [WizWin]::IsIconic($p.Handle)
         [WizWin]::Place($p.Handle, $c.PX, $c.PY, $c.PW, $c.PH, [bool]$script:S.Borderless)
+        if ($unmeasured) {       # it was minimized: now its size is known, so keep all of it on the screen
+            $c = Get-PlacedCell (Get-WindowLabel $p.Handle) $c (Get-OpenWindowSize @($p.Handle))
+            [WizWin]::Place($p.Handle, $c.PX, $c.PY, $c.PW, $c.PH, [bool]$script:S.Borderless)
+        }
     }
     if ($m.Tiled -gt $m.Cells.Count) { Write-Log "There are $($m.Tiled) game windows but only $($m.Cells.Count) tiles, so some share a tile. Pick a bigger grid on the Windows tab." }
     return $m.Pairs.Count
@@ -3653,13 +3667,16 @@ function Update-WindowList {
     if ($script:GridPreview) { $script:GridPreview.Invalidate() }        # the picture shows the open windows too
 }
 
-# The first two accounts with their own place that overlap by more than a sliver, or $null.
+# The first two accounts that overlap by more than a sliver because of where you put them, or $null:
+# both have their own place, or one has and both are open.
 function Get-PlacedOverlap($items) {
-    $own = @($items | Where-Object { $_.Label -and $script:S.Placed.ContainsKey($_.Label) })
+    $own = @($items | Where-Object { $_.Label })
     for ($i = 0; $i -lt $own.Count; $i++) {
         for ($j = $i + 1; $j -lt $own.Count; $j++) {
-            $o = $own[$i]
-            if ((Get-Coverage $o.X $o.Y $o.W $o.H $own[$j]) -gt 0.02) { return @($o.Label, $own[$j].Label) }
+            $o = $own[$i]; $q = $own[$j]
+            $n = @($o, $q | Where-Object { $script:S.Placed.ContainsKey($_.Label) }).Count
+            if ($n -eq 0 -or ($n -eq 1 -and -not ($o.Open -and $q.Open))) { continue }
+            if ((Get-Coverage $o.X $o.Y $o.W $o.H $q) -gt 0.02) { return @($o.Label, $q.Label) }
         }
     }
 }
@@ -3733,6 +3750,8 @@ function Move-PictureDrag([int]$mx, [int]$my, [bool]$down) {
     $xy = Get-SnappedPlace ($d.Item.X + ($mx - $d.MX) / $s.K) ($d.Item.Y + ($my - $d.MY) / $s.K) $d.Item.W $d.Item.H $d.Others ((Px 6) / $s.K)
     $d.X = $xy[0]; $d.Y = $xy[1]
     $d.Target = Get-SwapTarget $d.X $d.Y $d.Item.W $d.Item.H $d.Swap
+    # closer to where it came from than to the other one: just a move
+    if ($d.Target -and [math]::Abs($d.X - $d.Item.X) + [math]::Abs($d.Y - $d.Item.Y) -lt [math]::Abs($d.X - $d.Target.X) + [math]::Abs($d.Y - $d.Target.Y)) { $d.Target = $null }
     $script:GridInfo.ForeColor = $script:Muted
     $script:GridInfo.Text = if ($d.Target) { "Let go to swap $($d.Item.Label) and $($d.Target.Label)." } else { "Let go to put $($d.Item.Label) here." }
     $script:GridPreview.Invalidate()

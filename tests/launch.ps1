@@ -53,7 +53,7 @@ $json = '[{"Label":"Main","Username":"demo1","Password":"Pass one"},{"Label":"Al
 $key = [Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($master), [Text.Encoding]::UTF8.GetBytes('WizLauncher-remember-v1'), 'CurrentUser'))
 $set = @{ BinPath = $bin; RememberKey = $key; CheckGameUpdates = $false; CheckAppUpdates = $false; ShortcutOffered = $true; LaunchOnStart = $true; HideTaskbar = $true; LoginWaitSeconds = 2; Checked = @('Main', 'Alt 1') }
 $scr = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-$set.Placed = @{ 'Alt 1' = "0,300,$($scr.Width),$($scr.Height)" }      # dragged to the left side
+$set.Placed = @{ 'Alt 1' = "0,300,$($scr.Width),$($scr.Height),0,0" }      # dragged to the left side
 [IO.File]::WriteAllText((Join-Path $data 'settings.json'), ($set | ConvertTo-Json))
 $log = Join-Path $data 'launcher.log'
 function Read-Log { if ([IO.File]::Exists($log)) { try { [IO.File]::ReadAllText($log) } catch { '' } } else { '' } }
